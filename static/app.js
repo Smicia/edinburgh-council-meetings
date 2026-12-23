@@ -87,6 +87,11 @@ function card(m) {
     topics.length ? el("ul", { className: "topics" }, topics.map(([text, s]) => el("li", {}, el("a", { href: at(m.id, s) }, subject(text))))) : null);
 }
 
+const month = (when) => day(when, { month: "long", year: "numeric" });
+/** Where this site starts, and where to find anything before that */
+const before = ({ since }) => el("p", { className: "before quiet" }, `Meetings since ${month(since)}. For earlier ones, see the `,
+  el("a", { href: "https://edinburgh.public-i.tv/core/portal/webcasts", target: "_blank", rel: "noopener" }, "official webcasts"), ".");
+
 function listing(index) {
   const { meetings } = index;
   const grid = el("ul", { className: "grid" }), more = el("button", { className: "more", onclick: () => draw(12) }, "Show more");
@@ -102,7 +107,7 @@ function listing(index) {
     shown = 0; grid.replaceChildren(); draw(12);
   } }, el("option", { value: "" }, "All committees"), names.map((n) => el("option", { value: n }, n)));
   draw(12);
-  return [index.front ? chamber(index) : null, el("div", { className: "bar" }, el(index.front ? "h2" : "h1", {}, "Meetings"), pick), grid, more];
+  return [index.front ? chamber(index) : null, el("div", { className: "bar" }, el(index.front ? "h2" : "h1", {}, "Meetings"), pick), grid, more, before(index)];
 }
 
 function results(index, q) {
@@ -129,7 +134,7 @@ function results(index, q) {
   draw();
   return [el("h1", {}, `Results for “${q}”`),
     people.length ? el("ul", { className: "people" }, people.slice(0, 6).map(person)) : null,
-    hits.length ? list : people.length ? null : el("p", {}, "Nothing matches. Try fewer words, or a councillor’s surname."), more];
+    hits.length ? list : people.length ? null : el("p", {}, "Nothing matches. Try fewer words, or a councillor’s surname."), more, before(index)];
 }
 
 function hit(index, { m, text, s, who }) {
@@ -186,6 +191,7 @@ async function councillor() {
       el("ul", {}, rows.map(([text, t, d]) => el("li", {}, el("a", { href: at(m.id, t) }, el("span", {}, text), el("span", { className: "quiet" }, lasts(d))))))));
   }
   if (!any) main.append(el("p", {}, "No speeches in the meetings on this site yet."));
+  main.append(before(index));
 }
 
 // ---- one meeting ----

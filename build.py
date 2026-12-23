@@ -19,6 +19,7 @@ DATA, STATIC, SITE = HERE / "data", HERE / "static", HERE / "site"
 CASTS = "https://edinburgh.public-i.tv/core/portal/"
 MEMBERS = "https://democracy.edinburgh.gov.uk/mgWebService.asmx/GetCouncillorsByWard"
 OPEN_END = 9_000_000_000            # the webcast's "until the end" placeholder, in ms
+SINCE = "2026-01-01"                # the site starts here; the pages say so too
 MERGE_MS = 3000                     # one speech is often split by a caption; join gaps this small
 NAME = "Edinburgh Council Meetings"
 
@@ -75,6 +76,11 @@ def slug(key):
 
 def is_member(name):
     return bool(re.match(r"(?:the )?(?:rt hon )?(?:cllr|councillor|bailie|lord provost|depute provost)\b", name, re.I))
+
+
+def elsewhere(role):
+    """A guest from another council, such as at a joint committee."""
+    return bool(re.search(r"\bcouncil$", role, re.I)) and "edinburgh" not in role.lower()
 
 
 def councillors():
@@ -207,7 +213,7 @@ def update(limit):
     done = failed = 0
     for m in library():
         path = DATA / "meetings" / f"{m['id']}.json"
-        if done >= limit or m["when"][:10] > today or (path.exists() and m["when"][:10] < soon):
+        if done >= limit or not SINCE <= m["when"][:10] <= today or (path.exists() and m["when"][:10] < soon):
             continue
         done += 1
         try:
@@ -268,11 +274,13 @@ def application(pdf):
 
 
 def update_planning(most=30):
-    """Finds each planning item's official application from the Council's own report: a reference alone can't be linked to."""
+    """Finds each planning item's official application from the Council's own report: a reference alone can't be linked to.
+    Only for the last month's meetings, as each report is a large file."""
     path = DATA / "planning.json"
-    known, asked = load(path, {}), 0
+    known, asked, month = load(path, {}), 0, (date.today() - timedelta(days=30)).isoformat()
     for f in sorted((DATA / "meetings").glob("*.json"), key=lambda p: int(p.stem), reverse=True):
-        for it in load(f, {})["items"]:
+        m = load(f, {})
+        for it in m["items"] if m["when"] >= month else []:
             refs = set(PLAN.findall(it["text"]))
             papers = [u for _, u in it["papers"] if u.startswith("https://democracy.edinburgh.gov.uk/")]
             if len(refs) != 1 or len(papers) != 1 or refs & set(known) or asked >= most:
@@ -376,7 +384,7 @@ def pages(address):
         who = []
         for name, role in m["people"]:
             key = person_key(name)
-            if key in roster or is_member(name):
+            if key in roster or (is_member(name) and not elsewhere(role)):
                 if key not in seen:
                     r = roster.get(key, {})
                     seen[key] = {"slug": slug(key), "name": r.get("name") or re.sub(r"^(?:Cllr|Councillor)\.? ", "", name),
@@ -401,8 +409,9 @@ def pages(address):
         index[-1]["pic"] = int(has)
         out = {**m, "pic": int(has), "who": [seen[order[w]]["slug"] if w >= 0 else "" for w in who]}
         found = load(DATA / "minutes" / f"{m['id']}.json", {}).get("items") or []
+        placed = minutes.place([it["text"] for it in m["items"]], found)
         plan = lambda text: next(([r, planning[r]] for r in PLAN.findall(text) if planning.get(r)), None)
-        out["items"] = [{**it, **({"plan": p} if (p := plan(it["text"])) else {}), **({"decided": {k: d[k] for k in ("text", "votes", "url")}} if (d := minutes.match(it["text"], found)) else {})}
+        out["items"] = [{**it, **({"plan": p} if (p := plan(it["text"])) else {}), **({"decided": {k: d[k] for k in ("text", "votes", "url")}} if (d := placed.get(it["text"])) else {})}
                         for it in joined(m["items"])]
         write(SITE / "m" / str(m["id"]) / "meeting.json", out)
         if has:
@@ -433,7 +442,7 @@ def pages(address):
             leads.append({"item": i, "start": min(t for _, t, _ in shown[i]["sp"]), "still": f"{s}.jpg" if still.exists() else "picture.jpg",
                           "who": [[person(p), t, d] for p, t, d in best]})
         front = {"id": top["id"], "leads": leads} if leads else None
-    write(SITE / "index.json", {"people": people, "meetings": index, "front": front})
+    write(SITE / "index.json", {"people": people, "meetings": index, "front": front, "since": SINCE})
     for k, p in roster.items():                      # current councillors get a page even before they've spoken
         if k not in seen:
             people.append({"slug": slug(k), **p, "photo": has_face(slug(k))})

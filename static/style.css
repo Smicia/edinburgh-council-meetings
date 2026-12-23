@@ -41,6 +41,7 @@ select { width: 22rem; max-width: 100%; padding: .5rem 2.4rem .5rem .8rem; borde
   background: linear-gradient(45deg, transparent 50%, var(--madder) 50%) right 1.25rem center / .4rem .4rem, linear-gradient(-45deg, transparent 50%, var(--madder) 50%) right .85rem center / .4rem .4rem, #fff; background-repeat: no-repeat; }
 .more { display: block; margin: 2rem auto 0; }
 .more, .bar button { border: 1px solid var(--madder); color: var(--madder); background: #fff; border-radius: 4px; padding: .5rem 1.1rem; font-weight: 600; }
+.before { margin: 2rem 0 0; text-align: center; }
 .more:hover, .bar button:hover { background: var(--madder); color: #fff; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 1.75rem 1.25rem; margin-top: 1.25rem; }

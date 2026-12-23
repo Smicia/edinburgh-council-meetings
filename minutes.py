@@ -79,6 +79,8 @@ def decided(minute):
             lists[-1].append((who[1], re.sub(r"[ .)]+$", "", who[2])))
     for rows, named in zip(votes, lists):
         sides(rows, named)
+    if any("XXX" in x for x in words):              # a template nobody filled in
+        return None
     return {"text": words, "votes": votes} if words else None
 
 
@@ -106,6 +108,25 @@ def number(agenda):
     return f"{m[1]}.{n}"
 
 
+def place(agendas, items):
+    """{agenda text: its minute}. One minute never goes to two items: it stays with the closest, or with none if that isn't clear."""
+    bare = lambda t: set(norm(re.sub(r"^\s*\d+(?:\.\d+)*\s*(?:[a-z]{1,2}\))?\.?\s*", "", t, flags=re.I)).split())
+    out, by = {}, {}
+    for a in dict.fromkeys(agendas):
+        d = match(a, items)
+        if d:
+            by.setdefault(id(d), (d, []))[1].append(a)
+    for d, found in by.values():
+        if len(found) > 1:                          # "5. Minutes" is only the heading over "5 a) Minutes"
+            found = [a for a in found if number(a)] or found
+            close = lambda a: len(bare(a) & bare(d["title"])) / max(1, len(bare(a) | bare(d["title"])))
+            best = max(map(close, found))
+            found = [a for a in found if close(a) == best]
+        if len(found) == 1:
+            out[found[0]] = d
+    return out
+
+
 def match(agenda, items):
     """The minute for an agenda item. Minutes renumber and reword items, so a number counts only when the titles agree."""
     bare = lambda t: norm(re.sub(r"^\s*\d+(?:\.\d+)*\s*(?:[a-z]{1,2}\))?\.?\s*", "", t, flags=re.I))
@@ -117,6 +138,6 @@ def match(agenda, items):
     if same:
         return same[0]
     close = sorted(((alike(i), n) for n, i in enumerate(items)), reverse=True)[:2]
-    if close and close[0][0] >= 0.5 and (len(close) == 1 or close[0][0] - close[1][0] >= 0.1):
+    if close and close[0][0] >= 0.5 and len(mine & words(items[close[0][1]]["title"])) > 1 and (len(close) == 1 or close[0][0] - close[1][0] >= 0.1):
         return items[close[0][1]]
     return None
