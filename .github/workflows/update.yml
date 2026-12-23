@@ -9,7 +9,7 @@ on:
         default: "10"
   push:
     branches: [main]
-    paths: [static/**, build.py]
+    paths: [static/**, build.py, .github/workflows/update.yml]
 permissions:
   contents: write
   pages: write
@@ -27,7 +27,14 @@ jobs:
       - uses: actions/checkout@v4
       - id: pages
         uses: actions/configure-pages@v5
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Install ffmpeg, for the still pictures
+        if: github.event_name != 'push'
+        timeout-minutes: 8
+        continue-on-error: true
+        run: |
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg
       - name: Read new meetings and write the pages
         env:
           NEW: ${{ github.event_name == 'push' && '0' || inputs.new || '10' }}
