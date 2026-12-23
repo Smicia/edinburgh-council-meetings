@@ -1,0 +1,45 @@
+name: Update and publish
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      new:
+        description: Most meetings to read this time
+        default: "10"
+  push:
+    branches: [main]
+    paths: [static/**, build.py]
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: site
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: pages
+        uses: actions/configure-pages@v5
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Read new meetings and write the pages
+        env:
+          NEW: ${{ github.event_name == 'push' && '0' || inputs.new || '10' }}
+          ADDRESS: ${{ steps.pages.outputs.base_url }}
+        run: python3 build.py --new "$NEW" --address "$ADDRESS"
+      - name: Keep what was read
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          git diff --cached --quiet || { git commit -qm "Update meetings" && git push -q; }
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: deploy
+        uses: actions/deploy-pages@v4

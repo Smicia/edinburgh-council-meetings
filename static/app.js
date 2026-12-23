@@ -1,0 +1,241 @@
+"use strict";
+const { root, kind, id } = document.body.dataset;
+const main = document.getElementById("main");
+const query = new URLSearchParams(location.search);
+
+/** Makes an element. Text always goes in as text, never as HTML. */
+function el(tag, props = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (k in node && k !== "list") node[k] = v;
+    else node.setAttribute(k, v);
+  }
+  node.append(...kids.flat().filter((x) => x !== null && x !== undefined && x !== false && x !== ""));
+  return node;
+}
+const get = async (path) => {
+  const r = await fetch(root + path);
+  if (!r.ok) throw new Error(path);
+  return r.json();
+};
+const day = (when, opts = { weekday: "short", day: "numeric", month: "long", year: "numeric" }) =>
+  new Date(when).toLocaleDateString("en-GB", opts);
+const clock = (s) => {
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(Math.floor(s) % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`;
+};
+const lasts = (s) => {
+  if (s < 60) return `${s} sec`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} hr${m % 60 ? ` ${m % 60} min` : ""}`;
+};
+const at = (meeting, s) => `${root}m/${meeting}/?t=${s}`;
+const plain = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[’']/g, "");
+/** "7 b) Motion by…" → ["7b", "Motion by…"] */
+const numbered = (text) => {
+  const m = text.match(/^(\d+(?:\.\d+)*)\.?\s*(?:([a-z])\)\s*)?(?=\S)(.+)$/i);
+  return m && (m[2] || /^\d+(\.\d+)*\.?\s/.test(text)) ? [m[1] + (m[2] || ""), m[3]] : ["", text];
+};
+const face = (p, cls = "face") => {
+  const box = el("span", { className: cls, ariaHidden: "true" }, p.name.split(/\s+/).map((w) => w[0]).filter((_, i, a) => !i || i === a.length - 1).join(""));
+  if (p.photo) box.append(el("img", { src: p.photo, alt: "", loading: "lazy", onerror: (e) => e.target.remove() }));
+  return box;
+};
+
+// ---- meetings and search ----
+
+function card(m) {
+  return el("li", {}, el("a", { className: "card", href: `${root}m/${m.id}/` },
+    el("span", { className: "still" }, m.pic ? el("img", { src: `${root}m/${m.id}/picture.jpg`, alt: "", loading: "lazy", width: 640, height: 360 }) : null,
+      el("span", { className: "length" }, lasts(m.secs))),
+    el("strong", {}, m.title), el("span", { className: "quiet" }, day(m.when))));
+}
+
+function listing(meetings) {
+  const grid = el("ul", { className: "grid" }), more = el("button", { className: "more", onclick: () => draw(24) }, "Show more");
+  const names = [...new Set(meetings.map((m) => m.title))].sort((a, b) => a.localeCompare(b));
+  let shown = 0, chosen = meetings;
+  const draw = (n) => {
+    grid.append(...chosen.slice(shown, shown + n).map(card));
+    shown += n;
+    more.hidden = shown >= chosen.length;
+  };
+  const pick = el("select", { ariaLabel: "Committee", onchange: () => {
+    chosen = pick.value ? meetings.filter((m) => m.title === pick.value) : meetings;
+    shown = 0; grid.replaceChildren(); draw(24);
+  } }, el("option", { value: "" }, "All committees"), names.map((n) => el("option", { value: n }, n)));
+  draw(24);
+  return [el("div", { className: "bar" }, el("h1", {}, "Latest meetings"), pick), grid, more];
+}
+
+function results(index, q) {
+  const words = plain(q).split(/[^a-z0-9]+/).filter(Boolean);
+  const names = index.people.map((p) => plain(p.name));
+  const people = words.length ? index.people.filter((_, i) => words.every((w) => names[i].split(/[^a-z0-9]+/).some((n) => n.startsWith(w)))) : [];
+  const hits = [];
+  for (const m of words.length ? index.meetings : []) {
+    const where = plain(`${m.title} ${day(m.when)}`);
+    for (const [text, s, who] of m.items) {
+      const said = who.filter(([p]) => words.some((w) => names[p].split(/[^a-z0-9]+/).some((n) => n.startsWith(w))));
+      const hay = plain(text), rest = said.map(([p]) => names[p]).join(" ");
+      // something must match the item or a speaker, not only the committee's name
+      if (words.every((w) => `${hay} ${where} ${rest}`.includes(w)) && (said.length || words.some((w) => hay.includes(w)))) hits.push({ m, text, s, who: said.length ? said : who });
+    }
+  }
+  const list = el("ol", { className: "hits" }), more = el("button", { className: "more", onclick: () => draw() }, "Show more");
+  let shown = 0;
+  const draw = () => {
+    list.append(...hits.slice(shown, shown + 40).map((h) => hit(index, h)));
+    shown += 40;
+    more.hidden = shown >= hits.length;
+  };
+  draw();
+  return [el("h1", {}, `Results for “${q}”`),
+    people.length ? el("ul", { className: "people" }, people.slice(0, 6).map(person)) : null,
+    hits.length ? list : people.length ? null : el("p", {}, "Nothing matches. Try fewer words, or a councillor’s surname."), more];
+}
+
+function hit(index, { m, text, s, who }) {
+  const [, title] = numbered(text);
+  return el("li", {}, el("a", { className: "title", href: at(m.id, s) }, title),
+    el("span", { className: "quiet" }, `${m.title}, ${day(m.when)}`),
+    el("span", { className: "said" }, [...who].sort((a, b) => b[2] - a[2]).slice(0, 5).map(([p, t, d]) =>
+      el("a", { href: at(m.id, t) }, index.people[p].name, el("span", { className: "quiet" }, ` ${lasts(d)}`)))));
+}
+
+// ---- councillors ----
+
+const person = (p) => el("li", {}, el("a", { href: `${root}c/${p.slug}/` }, face(p),
+  el("span", {}, el("strong", {}, p.name), el("span", { className: "quiet" }, [p.ward, p.party].filter(Boolean).join(", ")))));
+
+async function councillors() {
+  const all = (await get("councillors.json")).sort((a, b) => a.name.split(" ").pop().localeCompare(b.name.split(" ").pop()));
+  const now = all.filter((p) => p.now), before = all.filter((p) => !p.now);
+  main.append(el("h1", {}, "Councillors"), el("ul", { className: "people" }, now.map(person)));
+  if (before.length) main.append(el("h2", {}, "Former councillors and other listed members"), el("ul", { className: "people" }, before.map(person)));
+}
+
+async function councillor() {
+  const [index, all] = await Promise.all([get("index.json"), get("councillors.json")]);
+  const p = all.find((x) => x.slug === id), n = index.people.findIndex((x) => x.slug === id);
+  main.append(el("div", { className: "who" }, face(p, "face big"), el("div", {}, el("h1", {}, p.name),
+    el("p", { className: "quiet" }, [p.ward, p.party].filter(Boolean).join(", ")))));
+  let any = false;
+  for (const m of index.meetings) {
+    const rows = m.items.flatMap(([text, , who]) => who.filter(([x]) => x === n).map(([, t, d]) => [numbered(text)[1], t, d]));
+    if (!rows.length) continue;
+    any = true;
+    main.append(el("section", { className: "spoke" }, el("h2", {}, el("a", { href: `${root}m/${m.id}/` }, m.title), el("span", { className: "quiet" }, day(m.when))),
+      el("ul", {}, rows.map(([text, t, d]) => el("li", {}, el("a", { href: at(m.id, t) }, el("span", {}, text), el("span", { className: "quiet" }, lasts(d))))))));
+  }
+  if (!any) main.append(el("p", {}, "No speeches in the meetings on this site yet."));
+}
+
+// ---- one meeting ----
+
+async function meeting() {
+  const m = await get(`m/${id}/meeting.json`);
+  const video = el("video", { controls: true, playsInline: true, preload: "metadata" });
+  if (m.pic) video.poster = "picture.jpg";
+  // Safari and recent Chrome play the stream, which starts anywhere at once; others get the whole-file version
+  const file = (m.hd || m.sd).replace("vod-edge-01", "dl-edge-01").replace(/\/chunklist\.m3u8$/, "");
+  video.append(el("source", { src: "video.m3u8", type: "application/vnd.apple.mpegurl" }), el("source", { src: file, type: "video/mp4" }));
+  const now = el("p", { className: "now", ariaLive: "polite" });
+  const official = `https://edinburgh.public-i.tv/core/portal/webcast_interactive/${m.id}`;
+  let from = 0;                                     // where the shared link starts
+  const share = el("button", { onclick: async () => {
+    const url = new URL(location.pathname, location.origin);
+    if (from) url.searchParams.set("t", from);
+    if (navigator.share && matchMedia("(pointer: coarse)").matches) return navigator.share({ title: document.title, url: url.href }).catch(() => {});
+    try { await navigator.clipboard.writeText(url.href); share.textContent = "Link copied"; }
+    catch { prompt("Copy this link", url.href); }
+    setTimeout(() => { share.textContent = "Share"; }, 2000);
+  } }, "Share");
+
+  const ready = new Promise((done) => (video.readyState ? done() : video.addEventListener("loadedmetadata", done, { once: true })));
+  const go = async (s, play) => {
+    from = s;
+    history.replaceState(null, "", s ? `?t=${s}` : location.pathname);
+    if (play) video.play().catch(() => {});         // inside the tap, or phones refuse
+    await ready;
+    video.currentTime = s;
+  };
+
+  const rows = [], groups = [];
+  const order = el("ol", { className: "order" }, m.items.map((it, i) => {
+    const [no, title] = numbered(it.text), end = m.items[i + 1]?.s ?? m.secs;
+    const head = [el("span", { className: "no" }, no), el("span", { className: "title" }, title), el("span", { className: "quiet" }, lasts(Math.max(1, end - it.s)))];
+    const papers = it.papers.length ? el("p", { className: "papers" }, it.papers.map(([t, u]) => el("a", { href: u, target: "_blank", rel: "noopener" }, t))) : null;
+    const li = el("li");
+    if (!it.sp.length) {
+      const b = el("button", { className: "item", onclick: () => go(it.s, true) }, head);
+      rows.push({ s: it.s, e: end, node: b, li, label: title });
+      li.append(b, papers || "");
+      return li;
+    }
+    const box = el("details", {}, el("summary", { className: "item" }, head));
+    const short = [];
+    const list = el("ul", {}, it.sp.map(([p, s, d]) => {
+      const [name, role] = m.people[p];
+      const b = el("button", { onclick: () => go(s, true) }, el("span", { className: "time" }, clock(s)),
+        el("span", {}, el("strong", {}, name), role ? el("span", { className: "quiet" }, ` ${role}`) : ""), el("span", { className: "quiet" }, lasts(d)));
+      const row = el("li", {}, b);
+      if (d < 10) { row.hidden = true; short.push(row); }
+      rows.push({ s, e: s + d, node: b, li, box, row, label: `${name}, ${title}` });
+      return row;
+    }));
+    if (short.length === it.sp.length) short.splice(0).forEach((r) => { r.hidden = false; });
+    if (short.length) list.append(el("li", {}, el("button", { className: "all", onclick: (e) => { short.forEach((r) => { r.hidden = false; }); e.currentTarget.parentElement.remove(); } }, "Show short remarks")));
+    groups.push(box);
+    box.append(papers || "", list);
+    li.append(box);
+    return li;
+  }));
+
+  let lit = null;
+  const follow = () => {
+    const t = video.currentTime + 0.5, row = rows.findLast((r) => r.s <= t);
+    if (!row || row === lit) return;
+    lit?.node.removeAttribute("aria-current");
+    if (lit?.li !== row.li) { order.querySelector(".on")?.classList.remove("on"); row.li.classList.add("on"); }
+    if (row.box && lit?.box !== row.box) groups.forEach((g) => { g.open = g === row.box; });
+    row.node.setAttribute("aria-current", "true");
+    now.textContent = row.label;
+    scrollIn(row.row && !row.row.hidden ? row.row : row.li, !lit);
+    lit = row;
+  };
+  const scrollIn = (node, first) => {                      // only the running order moves, and only where it scrolls by itself
+    if (order.scrollHeight > order.clientHeight + 4) order.scrollTo({ top: order.scrollTop + node.getBoundingClientRect().top - order.getBoundingClientRect().top - order.clientHeight / 4, behavior: first || matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
+  video.addEventListener("timeupdate", follow);
+  video.addEventListener("seeked", follow);
+  video.lastElementChild.addEventListener("error", () => {
+    video.replaceWith(el("p", { className: "sorry" }, "This video won’t play here. ", el("a", { href: official }, "Watch the official webcast")));
+  });
+
+  main.append(el("div", { className: m.items.length ? "watch" : "watch alone" },
+    el("div", { className: "stage" }, video),
+    el("div", { className: "about" }, el("div", { className: "bar" }, el("div", {}, el("h1", {}, m.title), el("p", { className: "quiet" }, day(m.when, { weekday: "long", day: "numeric", month: "long", year: "numeric" }))), share),
+      now, el("a", { href: official, target: "_blank", rel: "noopener" }, "Official webcast")),
+    m.items.length ? order : null));
+  const start = Math.min(Math.max(0, parseInt(query.get("t"), 10) || 0), Math.max(0, m.secs - 1));
+  if (start) { video.removeAttribute("poster"); go(start, false); }
+}
+
+// ---- start ----
+
+const box = document.querySelector("header input");
+(async () => {
+  try {
+    if (kind === "home") {
+      const index = await get("index.json"), q = (query.get("q") || "").trim().slice(0, 100);
+      box.value = q;
+      if (q) document.title = `${q} | ${document.title}`;
+      main.append(...(q ? results(index, q) : listing(index.meetings)).filter(Boolean));
+    } else await { meeting, councillor, councillors }[kind]();
+  } catch (e) {
+    console.error(e);
+    main.replaceChildren(el("p", {}, "This page didn’t load. Check your connection, then reload it."));
+  }
+})();

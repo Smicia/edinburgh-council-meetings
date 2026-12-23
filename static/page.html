@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.public-i.tv; img-src 'self' https://democracy.edinburgh.gov.uk; media-src 'self' blob: https://*.public-i.tv; base-uri 'none'; form-action 'self'">
+<title>{{TITLE}}</title>
+<meta name="description" content="{{ABOUT}}">
+<meta property="og:title" content="{{TITLE}}">
+<meta property="og:description" content="{{ABOUT}}">
+<meta property="og:type" content="website">
+{{EXTRA}}
+<meta name="theme-color" content="#6b1d31">
+<link rel="icon" href="{{ROOT}}mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="{{ROOT}}style.css">
+<script src="{{ROOT}}app.js" defer></script>
+</head>
+<body data-kind="{{KIND}}" data-root="{{ROOT}}" data-id="{{ID}}">
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <a class="home" href="{{ROOT}}">Edinburgh Council Meetings</a>
+  <form role="search" action="{{ROOT}}">
+    <input type="search" name="q" aria-label="Search topics, councillors and committees" placeholder="Search topics, councillors, committees" autocomplete="off" enterkeyhint="search">
+    <button>Search</button>
+  </form>
+  <nav aria-label="Main"><a href="{{ROOT}}">Meetings</a><a href="{{ROOT}}councillors/">Councillors</a></nav>
+</header>
+<main id="main" tabindex="-1"><noscript>This site needs JavaScript to play and search meetings.</noscript></main>
+<footer>
+  <p>An unofficial site. Video, agendas and speaker names come from the Council’s official webcasts. Names are as listed there, and can be wrong.</p>
+</footer>
+</body>
+</html>
