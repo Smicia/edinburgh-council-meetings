@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import minutes
+
 HERE = Path(__file__).parent
 DATA, STATIC, SITE = HERE / "data", HERE / "static", HERE / "site"
 CASTS = "https://edinburgh.public-i.tv/core/portal/"
@@ -64,6 +66,10 @@ def person_key(name):
     s = re.sub(r"[^\w\s'-]", " ", name.lower().replace("’", "'"))
     s = re.sub(r"\s+", " ", s).strip()
     return re.sub(r"^(?:(?:the|rt hon|lord provost|depute provost|provost|bailie|councillor|cllr|dr|mr|mrs|ms|miss) )+", "", s)
+
+
+def slug(key):
+    return re.sub(r"[^a-z0-9]+", "-", key).strip("-")
 
 
 def is_member(name):
@@ -169,9 +175,31 @@ def picture(m, path):
                         "-q:v", "6", "-map_metadata", "-1", str(path)], check=False, timeout=60)
 
 
+def shrink(raw, path, width):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile() as f:
+        f.write(raw); f.flush()
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-protocol_whitelist", "file", "-i", f.name, "-frames:v", "1", "-vf", f"scale={width}:-2",
+                        "-q:v", "4", "-map_metadata", "-1", str(path)], check=False, timeout=60)
+
+
+def portraits(roster):
+    """Small copies of the councillors' portraits: the Council's site refuses a page that asks for them all at once."""
+    for key, p in roster.items():
+        path = DATA / "portraits" / f"{slug(key)}.jpg"
+        if p["photo"] and not path.exists() and shutil.which("ffmpeg"):
+            try:
+                shrink(fetch(p["photo"], 10_000_000), path, 208)
+            except Exception as e:
+                print("portrait", key, "failed:", e, file=sys.stderr)
+            time.sleep(.5)
+
+
 def update(limit):
     try:
-        write(DATA / "councillors.json", councillors())
+        roster = councillors()
+        write(DATA / "councillors.json", roster)
+        portraits(roster)
     except Exception as e:
         print("councillor list not updated:", e, file=sys.stderr)
     today, soon = date.today().isoformat(), (date.today() - timedelta(days=3)).isoformat()
@@ -195,6 +223,32 @@ def update(limit):
         time.sleep(1)
     if done and failed == done:
         sys.exit("Every meeting failed: the webcast site may have changed.")
+
+
+def update_minutes(most=40):
+    """Looks for minutes of saved meetings, which come out weeks later: every other day until found, for 200 days."""
+    today, known, asked, failed = date.today(), None, 0, 0
+    for f in sorted((DATA / "meetings").glob("*.json"), key=lambda p: int(p.stem), reverse=True):
+        path = DATA / "minutes" / f.name
+        have = load(path, {})
+        m = load(f, {})
+        if asked >= most:
+            break
+        if have.get("items") or not m["items"] or (have and (today - date.fromisoformat(have["asked"])).days < 2) or \
+           (have and (today - date.fromisoformat(m["when"][:10])).days > 200):
+            continue
+        asked += 1
+        try:
+            if known is None:
+                known = minutes.committees(fetch)
+            mid = have.get("mid") or minutes.find(fetch, known, m["title"], m["when"][:10])
+            write(path, {"mid": mid, "asked": today.isoformat(), "items": minutes.read(fetch, mid) if mid else []})
+        except Exception as e:
+            failed += 1
+            print("minutes", f.stem, "failed:", e, file=sys.stderr)
+            if failed > 3:
+                break
+        time.sleep(1)
 
 
 # ---- writing ----
@@ -223,7 +277,7 @@ def pages(address):
             if key in roster or is_member(name):
                 if key not in seen:
                     r = roster.get(key, {})
-                    seen[key] = {"slug": re.sub(r"[^a-z0-9]+", "-", key).strip("-"), "name": r.get("name") or re.sub(r"^(?:Cllr|Councillor)\.? ", "", name),
+                    seen[key] = {"slug": slug(key), "name": r.get("name") or re.sub(r"^(?:Cllr|Councillor)\.? ", "", name),
                                  "party": r.get("party") or role, "ward": r.get("ward", ""), "photo": r.get("photo", "")}
                     order.append(key)
                 who.append(order.index(key))
@@ -244,6 +298,9 @@ def pages(address):
         has = pic.exists()
         index[-1]["pic"] = int(has)
         out = {**m, "pic": int(has), "who": [seen[order[w]]["slug"] if w >= 0 else "" for w in who]}
+        found = load(DATA / "minutes" / f"{m['id']}.json", {}).get("items") or []
+        out["items"] = [{**it, **({"decided": {k: d[k] for k in ("text", "votes", "url")}} if (d := minutes.match(it["text"], found)) else {})}
+                        for it in m["items"]]
         write(SITE / "m" / str(m["id"]) / "meeting.json", out)
         if has:
             shutil.copy(pic, SITE / "m" / str(m["id"]) / "picture.jpg")
@@ -254,16 +311,25 @@ def pages(address):
         write(SITE / "m" / str(m["id"]) / "video.m3u8", "\n".join(lines) + "\n")
         day = datetime.fromisoformat(m["when"])
         page(f"m/{m['id']}", "meeting", m["title"], f"{day:%A} {day.day} {day:%B %Y}", "../../", f"m/{m['id']}/picture.jpg" if has else "", m["id"])
+    for f in (DATA / "portraits").glob("*.jpg"):
+        (SITE / "faces").mkdir(exist_ok=True)
+        shutil.copy(f, SITE / "faces" / f.name)
+    has_face = lambda s: int((SITE / "faces" / f"{s}.jpg").exists())
     people = [seen[k] for k in order]
+    for p in people:
+        p["photo"] = has_face(p["slug"])
     write(SITE / "index.json", {"people": people, "meetings": index})
     for k, p in roster.items():                      # current councillors get a page even before they've spoken
         if k not in seen:
-            people.append({"slug": re.sub(r"[^a-z0-9]+", "-", k).strip("-"), **p})
+            people.append({"slug": slug(k), **p, "photo": has_face(slug(k))})
     write(SITE / "councillors.json", [{**p, "now": int(person_key(p["name"]) in roster)} for p in people])
     for p in people:
         page(f"c/{p['slug']}", "councillor", p["name"], "Speeches at Edinburgh council meetings", "../../", "", p["slug"])
     page(".", "home", NAME, "Watch and search City of Edinburgh Council meetings", "./")
     page("councillors", "councillors", "Councillors", "City of Edinburgh councillors and what they've said", "../")
+    page("404", "missing", "Page not found", "This page isn't here", address or "/")
+    (SITE / "404" / "index.html").rename(SITE / "404.html")
+    (SITE / "404").rmdir()
     (SITE / ".nojekyll").touch()
     print(f"{len(meetings)} meetings, {len(people)} councillors, index {(SITE / 'index.json').stat().st_size // 1024} KB")
 
@@ -275,4 +341,5 @@ if __name__ == "__main__":
     a = ap.parse_args()
     if a.new:
         update(a.new)
+        update_minutes()
     pages(a.address.rstrip("/") + "/" if a.address else "")

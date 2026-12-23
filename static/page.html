@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.public-i.tv; img-src 'self' https://democracy.edinburgh.gov.uk; media-src 'self' blob: https://*.public-i.tv; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.public-i.tv; img-src 'self'; media-src 'self' blob: https://*.public-i.tv; base-uri 'none'; form-action 'self'">
 <title>{{TITLE}}</title>
 <meta name="description" content="{{ABOUT}}">
 <meta property="og:title" content="{{TITLE}}">
@@ -23,11 +23,13 @@
     <input type="search" name="q" aria-label="Search topics, councillors and committees" placeholder="Search topics, councillors, committees" autocomplete="off" enterkeyhint="search">
     <button>Search</button>
   </form>
-  <nav aria-label="Main"><a href="{{ROOT}}">Meetings</a><a href="{{ROOT}}councillors/">Councillors</a></nav>
+  <nav aria-label="Main"><a href="{{ROOT}}councillors/">Councillors</a></nav>
 </header>
 <main id="main" tabindex="-1"><noscript>This site needs JavaScript to play and search meetings.</noscript></main>
 <footer>
-  <p>An unofficial site. Video, agendas and speaker names come from the Council’s official webcasts. Names are as listed there, and can be wrong.</p>
+  <p>An unofficial, non-commercial site.</p>
+  <p>Footage and stills: City of Edinburgh Council, webcast by Public-i. Agendas, papers, minutes, portraits and councillor details: City of Edinburgh Council. Speakers are as listed on the webcast, which can be wrong.</p>
+  <p><a id="official" href="https://edinburgh.public-i.tv/core/portal/webcasts" target="_blank" rel="noopener">Official webcasts</a></p>
 </footer>
 </body>
 </html>

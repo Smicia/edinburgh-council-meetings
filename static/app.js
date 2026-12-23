@@ -32,14 +32,16 @@ const lasts = (s) => {
 };
 const at = (meeting, s) => `${root}m/${meeting}/?t=${s}`;
 const plain = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[’']/g, "");
-/** "7 b) Motion by…" → ["7b", "Motion by…"] */
+/** "7 b) Motion by…" → ["7.2", "Motion by…"], the way the Council's papers number it */
 const numbered = (text) => {
-  const m = text.match(/^(\d+(?:\.\d+)*)\.?\s*(?:([a-z])\)\s*)?(?=\S)(.+)$/i);
-  return m && (m[2] || /^\d+(\.\d+)*\.?\s/.test(text)) ? [m[1] + (m[2] || ""), m[3]] : ["", text];
+  const m = text.match(/^(\d+)\s*([a-z]{1,2})\)\s*(.+)$/i);
+  if (m) return [`${m[1]}.${[...m[2].toLowerCase()].reduce((n, c) => n * 26 + c.charCodeAt(0) - 96, 0)}`, m[3]];
+  const n = text.match(/^(\d+(?:\.\d+)*)\.?\s+(.+)$/);
+  return n ? [n[1], n[2]] : ["", text];
 };
 const face = (p, cls = "face") => {
   const box = el("span", { className: cls, ariaHidden: "true" }, p.name.split(/\s+/).map((w) => w[0]).filter((_, i, a) => !i || i === a.length - 1).join(""));
-  if (p.photo) box.append(el("img", { src: p.photo, alt: "", loading: "lazy", onerror: (e) => e.target.remove() }));
+  if (p.photo) box.append(el("img", { src: `${root}faces/${p.slug}.jpg`, alt: "", loading: "lazy", width: 208, height: 322 }));
   return box;
 };
 
@@ -111,9 +113,7 @@ const person = (p) => el("li", {}, el("a", { href: `${root}c/${p.slug}/` }, face
 
 async function councillors() {
   const all = (await get("councillors.json")).sort((a, b) => a.name.split(" ").pop().localeCompare(b.name.split(" ").pop()));
-  const now = all.filter((p) => p.now), before = all.filter((p) => !p.now);
-  main.append(el("h1", {}, "Councillors"), el("ul", { className: "people" }, now.map(person)));
-  if (before.length) main.append(el("h2", {}, "Former councillors and other listed members"), el("ul", { className: "people" }, before.map(person)));
+  main.append(el("h1", {}, "Councillors"), el("ul", { className: "people" }, all.filter((p) => p.now).map(person)));
 }
 
 async function councillor() {
@@ -143,6 +143,19 @@ async function meeting() {
   video.append(el("source", { src: "video.m3u8", type: "application/vnd.apple.mpegurl" }), el("source", { src: file, type: "video/mp4" }));
   const now = el("p", { className: "now", ariaLive: "polite" });
   const official = `https://edinburgh.public-i.tv/core/portal/webcast_interactive/${m.id}`;
+  const outcome = el("details", { className: "outcome", hidden: true, open: matchMedia("(min-width: 60.01rem)").matches });
+  const showOutcome = (d) => {                      // the minute's own words
+    outcome.hidden = !d;
+    if (!d) return outcome.replaceChildren();
+    const text = el("div", { className: "minute" }, d.text.map((t) => el("p", {}, t)));
+    outcome.replaceChildren(...[el("summary", {}, el("h2", {}, "What was decided")), text,
+      d.text.length > 4 ? el("button", { className: "plain", onclick: (e) => { text.classList.add("all"); e.currentTarget.remove(); } }, "Show it all") : null,
+      ...d.votes.map((v, i) => el("div", { className: "vote" }, el("h3", {}, d.votes.length > 1 ? `Vote ${i + 1}` : "Vote"),
+        v.map((r) => r.names ? el("details", {}, el("summary", {}, el("span", {}, r.side), el("b", {}, String(r.n))), el("p", { className: "quiet" }, r.names))
+          : el("div", { className: "side" }, el("span", {}, r.side), el("b", {}, String(r.n)))))),
+      d.url ? el("p", {}, el("a", { className: "quiet", href: d.url, target: "_blank", rel: "noopener" }, "The Council’s minute")) : null].filter(Boolean));
+  };
+  Object.assign(document.getElementById("official"), { href: official, textContent: "This meeting’s official webcast" });
   let from = 0;                                     // where the shared link starts
   const share = el("button", { onclick: async () => {
     const url = new URL(location.pathname, location.origin);
@@ -153,13 +166,16 @@ async function meeting() {
     setTimeout(() => { share.textContent = "Share"; }, 2000);
   } }, "Share");
 
+  let heading = null;                               // a jump still on its way
   const ready = new Promise((done) => (video.readyState ? done() : video.addEventListener("loadedmetadata", done, { once: true })));
   const go = async (s, play) => {
     from = s;
     history.replaceState(null, "", s ? `?t=${s}` : location.pathname);
     if (play) video.play().catch(() => {});         // inside the tap, or phones refuse
+    heading = s;
+    follow();                                       // marked at once, without waiting for the video
     await ready;
-    video.currentTime = s;
+    if (heading === s) video.currentTime = s;
   };
 
   const rows = [], groups = [];
@@ -170,7 +186,7 @@ async function meeting() {
     const li = el("li");
     if (!it.sp.length) {
       const b = el("button", { className: "item", onclick: () => go(it.s, true) }, head);
-      rows.push({ s: it.s, e: end, node: b, li, label: title });
+      rows.push({ s: it.s, e: end, node: b, li, label: title, decided: it.decided });
       li.append(b, papers || "");
       return li;
     }
@@ -182,7 +198,7 @@ async function meeting() {
         el("span", {}, el("strong", {}, name), role ? el("span", { className: "quiet" }, ` ${role}`) : ""), el("span", { className: "quiet" }, lasts(d)));
       const row = el("li", {}, b);
       if (d < 10) { row.hidden = true; short.push(row); }
-      rows.push({ s, e: s + d, node: b, li, box, row, label: `${name}, ${title}` });
+      rows.push({ s, e: s + d, node: b, li, box, row, label: `${name}, ${title}`, decided: it.decided });
       return row;
     }));
     if (short.length === it.sp.length) short.splice(0).forEach((r) => { r.hidden = false; });
@@ -195,10 +211,10 @@ async function meeting() {
 
   let lit = null;
   const follow = () => {
-    const t = video.currentTime + 0.5, row = rows.findLast((r) => r.s <= t);
+    const t = (heading ?? video.currentTime) + 0.5, row = rows.findLast((r) => r.s <= t);
     if (!row || row === lit) return;
     lit?.node.removeAttribute("aria-current");
-    if (lit?.li !== row.li) { order.querySelector(".on")?.classList.remove("on"); row.li.classList.add("on"); }
+    if (lit?.li !== row.li) { order.querySelector(".on")?.classList.remove("on"); row.li.classList.add("on"); showOutcome(row.decided); }
     if (row.box && lit?.box !== row.box) groups.forEach((g) => { g.open = g === row.box; });
     row.node.setAttribute("aria-current", "true");
     now.textContent = row.label;
@@ -209,7 +225,7 @@ async function meeting() {
     if (order.scrollHeight > order.clientHeight + 4) order.scrollTo({ top: order.scrollTop + node.getBoundingClientRect().top - order.getBoundingClientRect().top - order.clientHeight / 4, behavior: first || matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
   video.addEventListener("timeupdate", follow);
-  video.addEventListener("seeked", follow);
+  video.addEventListener("seeked", () => { heading = null; follow(); });
   video.lastElementChild.addEventListener("error", () => {
     video.replaceWith(el("p", { className: "sorry" }, "This video won’t play here. ", el("a", { href: official }, "Watch the official webcast")));
   });
@@ -217,13 +233,17 @@ async function meeting() {
   main.append(el("div", { className: m.items.length ? "watch" : "watch alone" },
     el("div", { className: "stage" }, video),
     el("div", { className: "about" }, el("div", { className: "bar" }, el("div", {}, el("h1", {}, m.title), el("p", { className: "quiet" }, day(m.when, { weekday: "long", day: "numeric", month: "long", year: "numeric" }))), share),
-      now, el("a", { href: official, target: "_blank", rel: "noopener" }, "Official webcast")),
+      now, outcome),
     m.items.length ? order : null));
   const start = Math.min(Math.max(0, parseInt(query.get("t"), 10) || 0), Math.max(0, m.secs - 1));
   if (start) { video.removeAttribute("poster"); go(start, false); }
 }
 
 // ---- start ----
+
+function missing() {
+  main.append(el("h1", {}, "That page isn’t here"), el("p", {}, "The link may be wrong, or the meeting may not have been added yet."), el("p", {}, el("a", { href: root }, "See the latest meetings")));
+}
 
 const box = document.querySelector("header input");
 (async () => {
@@ -233,7 +253,7 @@ const box = document.querySelector("header input");
       box.value = q;
       if (q) document.title = `${q} | ${document.title}`;
       main.append(...(q ? results(index, q) : listing(index.meetings)).filter(Boolean));
-    } else await { meeting, councillor, councillors }[kind]();
+    } else await { meeting, councillor, councillors, missing }[kind]();
   } catch (e) {
     console.error(e);
     main.replaceChildren(el("p", {}, "This page didn’t load. Check your connection, then reload it."));

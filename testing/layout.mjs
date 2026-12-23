@@ -1,0 +1,73 @@
+// Opens every kind of page at many screen sizes in headless Chrome and reports layout faults.
+// [PAGES=home,meeting] node testing/layout.mjs [address] [folder for pictures]
+import { spawn } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const base = process.argv[2] || "http://127.0.0.1:8790/", out = process.argv[3];
+const chrome = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const sizes = [[320, 568], [375, 812], [430, 932], [667, 375], [844, 390], [768, 1024], [834, 1194], [1024, 768], [1180, 820], [1280, 720], [1440, 900], [1920, 1080], [2560, 1440]];
+const pages = { home: "", search: "?q=housing", nothing: "?q=zzzz", meeting: "m/1154624/?t=7995", minuted: process.env.MINUTED || "m/1139018/?t=7587", bare: "m/1158431/", councillors: "councillors/", councillor: "c/lesley-macinnes/", missing: "404.html" };
+
+const check = `(async()=>{
+  for(let i=0;i<60&&!document.querySelector('main h1');i++)await new Promise(r=>setTimeout(r,50));
+  const vid=document.querySelector('video');for(let i=0;vid&&i<120&&!vid.readyState;i++)await new Promise(r=>setTimeout(r,100));
+  await new Promise(r=>setTimeout(r,300));
+  const W=innerWidth,H=innerHeight,bad=[],seen=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return e.checkVisibility()&&r.width>0&&r.height>0&&s.visibility!=='hidden'&&!e.closest('.skip')};
+  const name=e=>(e.className&&typeof e.className==='string'?'.'+e.className.split(' ')[0]:e.tagName.toLowerCase())+' "'+(e.innerText||e.value||'').trim().slice(0,28)+'"';
+  if(document.documentElement.scrollWidth>W)bad.push('page scrolls sideways by '+(document.documentElement.scrollWidth-W));
+  for(const e of document.querySelectorAll('body *')){if(!seen(e))continue;const r=e.getBoundingClientRect();
+    if(r.right>W+1||r.left<-1)bad.push('off the side: '+name(e));
+    if(e.scrollWidth>e.clientWidth+2&&getComputedStyle(e).overflowX==='hidden'&&!e.matches('.still,.face,input,select'))bad.push('cut off: '+name(e));}
+  for(const e of document.querySelectorAll('a,button,select,input,summary')){if(!seen(e))continue;const r=e.getBoundingClientRect();
+    if(r.height<24||r.width<24)bad.push('small target '+Math.round(r.width)+'x'+Math.round(r.height)+': '+name(e));}
+  if(document.querySelectorAll('h1').length!==1)bad.push('h1 count '+document.querySelectorAll('h1').length);
+  const v=document.querySelector('video');
+  if(v){const r=v.getBoundingClientRect();if(r.bottom>H+1)bad.push('video runs '+Math.round(r.bottom-H)+' below the screen');
+    if(!v.readyState)bad.push('video not ready');
+    const c=document.querySelector('.order [aria-current]'),o=document.querySelector('.order');
+    if(o&&!c)bad.push('nothing lit');
+    if(o&&o.scrollHeight>o.clientHeight+4&&c){const a=c.getBoundingClientRect();if(a.top<0||a.bottom>H)bad.push('lit speech out of view')}}
+  return [...new Set(bad)]})()`;
+
+const dir = mkdtempSync(join(tmpdir(), "layout-"));
+if (out) mkdirSync(out, { recursive: true });
+const app = spawn(chrome, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--mute-audio", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+const address = await new Promise((ok, no) => { let s = ""; app.stderr.on("data", (d) => { s += d; const m = s.match(/ws:\/\/\S+/); if (m) ok(m[0]); }); setTimeout(() => no(new Error("Chrome didn't start")), 15000); });
+const ws = new WebSocket(address);
+await new Promise((r) => ws.addEventListener("open", r));
+let n = 0; const waits = new Map(), errors = new Map();
+ws.addEventListener("message", (e) => {
+  const m = JSON.parse(e.data);
+  if (m.id) { const w = waits.get(m.id); waits.delete(m.id); m.error ? w.no(new Error(m.error.message)) : w.ok(m.result); }
+  if (m.method === "Runtime.exceptionThrown" || (m.method === "Log.entryAdded" && m.params.entry.level === "error")) errors.get(m.sessionId)?.push(m.params.entry ? `${m.params.entry.text} ${m.params.entry.url || ""}` : m.params.exceptionDetails.text);
+});
+const send = (method, params = {}, sessionId) => new Promise((ok, no) => { waits.set(++n, { ok, no }); ws.send(JSON.stringify({ id: n, method, params, sessionId })); });
+
+const faults = new Map(); let done = 0;
+async function one(kind, [w, h]) {
+  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+  const { sessionId: s } = await send("Target.attachToTarget", { targetId, flatten: true });
+  errors.set(s, []);
+  await Promise.all(["Page.enable", "Runtime.enable", "Log.enable"].map((m) => send(m, {}, s)));
+  const phone = Math.min(w, h) < 700;
+  await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: phone }, s);
+  if (phone) await send("Emulation.setTouchEmulationEnabled", { enabled: true }, s);
+  await send("Page.navigate", { url: base + pages[kind] }, s);
+  await new Promise((r) => setTimeout(r, 300));
+  const { result } = await send("Runtime.evaluate", { expression: check, awaitPromise: true, returnByValue: true }, s);
+  for (const f of [...(result.value || ["check failed"]), ...errors.get(s).map((x) => "console: " + x)]) {
+    const k = `${kind}: ${f}`; faults.set(k, [...(faults.get(k) || []), `${w}x${h}`]);
+  }
+  if (out) writeFileSync(join(out, `${kind}-${w}x${h}.png`), Buffer.from((await send("Page.captureScreenshot", {}, s)).data, "base64"));
+  await send("Target.closeTarget", { targetId });
+  done++;
+}
+const only = process.env.PAGES?.split(",");
+const jobs = Object.keys(pages).filter((k) => !only || only.includes(k)).flatMap((k) => sizes.map((s) => [k, s]));
+await Promise.all([1, 2].map(async () => { for (let j; (j = jobs.shift());) await one(...j).catch((e) => faults.set(`${j[0]}: ${e.message}`, [j[1].join("x")])); }));
+for (const [f, where] of faults) console.log(f, "|", where.length === sizes.length ? "every size" : where.join(" "));
+console.log(`${done} page sizes checked, ${faults.size} kinds of fault`);
+ws.close(); app.kill(); await new Promise((r) => app.once("exit", r));
+rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+process.exit(faults.size ? 1 : 0);
