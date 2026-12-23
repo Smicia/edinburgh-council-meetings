@@ -42,7 +42,7 @@ const numbered = (text) => {
 const face = (p, cls = "face") => {
   const box = el("span", { className: cls, ariaHidden: "true" });
   box.dataset.initials = p.name.split(/\s+/).map((w) => w[0]).filter((_, i, a) => !i || i === a.length - 1).join("");
-  if (p.photo) box.append(el("img", { src: `${root}faces/${p.slug}.jpg`, alt: "", loading: "lazy", width: 208, height: 322 }));
+  if (p.photo) box.append(el("img", { loading: "lazy", src: `${root}faces/${p.slug}.jpg`, alt: "", width: 208, height: 322 }));
   return box;
 };
 
@@ -70,7 +70,7 @@ function chamber({ people, meetings, front }) {
       const [text, , all] = m.items[item];
       return el("li", {},
         el("a", { className: "lead", href: at(m.id, start) },
-          el("span", { className: "still" }, el("img", { src: url + still, alt: "", width: 640, height: 360 }), el("span", { className: "length" }, lasts(talk(all)))),
+          el("span", { className: "still" }, el("img", { loading: n ? "lazy" : "eager", src: url + still, alt: "", width: 640, height: 360 }), el("span", { className: "length" }, lasts(talk(all)))),
           el("strong", {}, subject(text))),
         el("ul", { className: "speakers" }, who.slice(0, n ? 3 : 5).map(([p, t, d]) => el("li", {}, el("a", { href: at(m.id, t) }, face(people[p]), el("span", { className: "name" }, people[p].name), el("span", { className: "quiet" }, lasts(d)))))),
         el("a", { className: "whole", href: at(m.id, start) }, "Full debate"));
@@ -81,7 +81,7 @@ function chamber({ people, meetings, front }) {
 function card(m) {
   const topics = m.items.filter(([text, , who]) => who.length && !routine.test(numbered(text)[1])).sort((a, b) => talk(b[2]) - talk(a[2])).slice(0, 2);
   return el("li", {}, el("a", { className: "card", href: `${root}m/${m.id}/` },
-    el("span", { className: "still" }, m.pic ? el("img", { src: `${root}m/${m.id}/picture.jpg`, alt: "", loading: "lazy", width: 640, height: 360 }) : null,
+    el("span", { className: "still" }, m.pic ? el("img", { loading: "lazy", src: `${root}m/${m.id}/picture.jpg`, alt: "", width: 640, height: 360 }) : null,
       el("span", { className: "length" }, lasts(m.secs))),
     el("strong", {}, m.title), el("span", { className: "quiet" }, day(m.when))),
     topics.length ? el("ul", { className: "topics" }, topics.map(([text, s]) => el("li", {}, el("a", { href: at(m.id, s) }, subject(text))))) : null);
@@ -89,7 +89,7 @@ function card(m) {
 
 function listing(index) {
   const { meetings } = index;
-  const grid = el("ul", { className: "grid" }), more = el("button", { className: "more", onclick: () => draw(24) }, "Show more");
+  const grid = el("ul", { className: "grid" }), more = el("button", { className: "more", onclick: () => draw(12) }, "Show more");
   const names = [...new Set(meetings.map((m) => m.title))].sort((a, b) => a.localeCompare(b));
   let shown = 0, chosen = meetings;
   const draw = (n) => {
@@ -99,9 +99,9 @@ function listing(index) {
   };
   const pick = el("select", { ariaLabel: "Committee", onchange: () => {
     chosen = pick.value ? meetings.filter((m) => m.title === pick.value) : meetings;
-    shown = 0; grid.replaceChildren(); draw(24);
+    shown = 0; grid.replaceChildren(); draw(12);
   } }, el("option", { value: "" }, "All committees"), names.map((n) => el("option", { value: n }, n)));
-  draw(24);
+  draw(12);
   return [index.front ? chamber(index) : null, el("div", { className: "bar" }, el(index.front ? "h2" : "h1", {}, "Meetings"), pick), grid, more];
 }
 
