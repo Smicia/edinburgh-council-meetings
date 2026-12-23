@@ -19,17 +19,21 @@
 <a class="skip" href="#main">Skip to content</a>
 <header>
   <a class="home" href="{{ROOT}}">Edinburgh Council Meetings</a>
-  <form role="search" action="{{ROOT}}">
-    <input type="search" name="q" aria-label="Search topics, councillors and committees" placeholder="Search topics, councillors, committees" autocomplete="off" enterkeyhint="search">
+  <form id="search" role="search" action="{{ROOT}}">
+    <input type="search" name="q" aria-label="Search topics, councillors and committees" placeholder="Search meetings" autocomplete="off" enterkeyhint="search">
     <button>Search</button>
   </form>
-  <nav aria-label="Main"><a href="{{ROOT}}councillors/">Councillors</a></nav>
+  <nav aria-label="Main"><button class="find" aria-expanded="false" aria-controls="search">Search</button><a href="{{ROOT}}councillors/">Councillors</a></nav>
 </header>
 <main id="main" tabindex="-1"><noscript>This site needs JavaScript to play and search meetings.</noscript></main>
 <footer>
+<details>
+  <summary>Credits</summary>
   <p>An unofficial, non-commercial site.</p>
   <p>Footage and stills: City of Edinburgh Council, webcast by Public-i. Agendas, papers, minutes, portraits and councillor details: City of Edinburgh Council. Speakers are as listed on the webcast, which can be wrong.</p>
+  <p>Ward boundaries: Copyright City of Edinburgh Council, contains Ordnance Survey data &copy; Crown copyright and database right 2026. Open Government Licence v3.0.</p>
   <p><a id="official" href="https://edinburgh.public-i.tv/core/portal/webcasts" target="_blank" rel="noopener">Official webcasts</a></p>
+</details>
 </footer>
 </body>
 </html>

@@ -40,21 +40,55 @@ const numbered = (text) => {
   return n ? [n[1], n[2]] : ["", text];
 };
 const face = (p, cls = "face") => {
-  const box = el("span", { className: cls, ariaHidden: "true" }, p.name.split(/\s+/).map((w) => w[0]).filter((_, i, a) => !i || i === a.length - 1).join(""));
+  const box = el("span", { className: cls, ariaHidden: "true" });
+  box.dataset.initials = p.name.split(/\s+/).map((w) => w[0]).filter((_, i, a) => !i || i === a.length - 1).join("");
   if (p.photo) box.append(el("img", { src: `${root}faces/${p.slug}.jpg`, alt: "", loading: "lazy", width: 208, height: 322 }));
   return box;
 };
 
-// ---- meetings and search ----
+// ---- the front page, meetings and search ----
+
+/** An item's subject, without who moved it or which committee sent it */
+const subject = (text) => {
+  const title = numbered(text)[1];
+  const bare = title.replace(/^(?:(?:emergency )?motion )?by (?:the )?(?:councillor|cllr|lord provost)[^-–—]*?(?:-\w+)?\s*[-–—]\s*/i, "")
+    .replace(/\s*[-–—]\s*(?:referral from|response to (?:a )?motions?|motion by|report by|application (?:no|for)\b)\b.*$/i, "").trim();
+  return /^leader.?s report/i.test(bare) ? "Questions to the Council Leader" : bare || title;
+};
+const routine = /^(order of business|declarations? of interests?|deputations?|minutes?\b|(forward )?work programme|rolling actions|business bulletin|start of meeting|agenda reports pack|appointment of convener)/i;
+const talk = (who) => who.reduce((n, [, , d]) => n + d, 0);
+
+/** The latest Full Council: its longest debates, and the longest speeches in each */
+function chamber({ people, meetings, front }) {
+  const m = meetings.find((x) => x.id === front.id), url = `${root}m/${m.id}/`;
+  const earlier = meetings.filter((x) => x.title === m.title && x.when < m.when).slice(0, 6);
+  return el("section", { className: "chamber" },
+    el("div", { className: "top" }, el("h1", { className: "unseen" }, "What councillors debated"),
+      el("p", { className: "what" }, el("strong", {}, "Full Council"), " is when all of Edinburgh’s councillors meet to debate the city’s biggest issues, question the Council Leader and make major decisions, including the yearly budget."),
+      el("a", { className: "watchall", href: url }, `Watch the ${day(m.when, { day: "numeric", month: "long" })} meeting`)),
+    el("ul", { className: "debates" }, front.leads.map(({ item, start, still, who }, n) => {
+      const [text, , all] = m.items[item];
+      return el("li", {},
+        el("a", { className: "lead", href: at(m.id, start) },
+          el("span", { className: "still" }, el("img", { src: url + still, alt: "", width: 640, height: 360 }), el("span", { className: "length" }, lasts(talk(all)))),
+          el("strong", {}, subject(text))),
+        el("ul", { className: "speakers" }, who.slice(0, n ? 3 : 5).map(([p, t, d]) => el("li", {}, el("a", { href: at(m.id, t) }, face(people[p]), el("span", { className: "name" }, people[p].name), el("span", { className: "quiet" }, lasts(d)))))),
+        el("a", { className: "whole", href: at(m.id, start) }, "Full debate"));
+    })),
+    earlier.length ? el("p", { className: "earlier" }, "Earlier: ", earlier.map((x) => el("a", { href: `${root}m/${x.id}/` }, day(x.when, { day: "numeric", month: "long", year: "numeric" })))) : null);
+}
 
 function card(m) {
+  const topics = m.items.filter(([text, , who]) => who.length && !routine.test(numbered(text)[1])).sort((a, b) => talk(b[2]) - talk(a[2])).slice(0, 2);
   return el("li", {}, el("a", { className: "card", href: `${root}m/${m.id}/` },
     el("span", { className: "still" }, m.pic ? el("img", { src: `${root}m/${m.id}/picture.jpg`, alt: "", loading: "lazy", width: 640, height: 360 }) : null,
       el("span", { className: "length" }, lasts(m.secs))),
-    el("strong", {}, m.title), el("span", { className: "quiet" }, day(m.when))));
+    el("strong", {}, m.title), el("span", { className: "quiet" }, day(m.when))),
+    topics.length ? el("ul", { className: "topics" }, topics.map(([text, s]) => el("li", {}, el("a", { href: at(m.id, s) }, subject(text))))) : null);
 }
 
-function listing(meetings) {
+function listing(index) {
+  const { meetings } = index;
   const grid = el("ul", { className: "grid" }), more = el("button", { className: "more", onclick: () => draw(24) }, "Show more");
   const names = [...new Set(meetings.map((m) => m.title))].sort((a, b) => a.localeCompare(b));
   let shown = 0, chosen = meetings;
@@ -68,7 +102,7 @@ function listing(meetings) {
     shown = 0; grid.replaceChildren(); draw(24);
   } }, el("option", { value: "" }, "All committees"), names.map((n) => el("option", { value: n }, n)));
   draw(24);
-  return [el("div", { className: "bar" }, el("h1", {}, "Latest meetings"), pick), grid, more];
+  return [index.front ? chamber(index) : null, el("div", { className: "bar" }, el(index.front ? "h2" : "h1", {}, "Meetings"), pick), grid, more];
 }
 
 function results(index, q) {
@@ -108,19 +142,41 @@ function hit(index, { m, text, s, who }) {
 
 // ---- councillors ----
 
+const svg = (tag, attrs, ...kids) => {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  node.append(...kids.flat());
+  return node;
+};
+const wardSlug = (name) => plain(name).replace(/[^a-z0-9]+/g, "-");
+
 const person = (p) => el("li", {}, el("a", { href: `${root}c/${p.slug}/` }, face(p),
   el("span", {}, el("strong", {}, p.name), el("span", { className: "quiet" }, [p.ward, p.party].filter(Boolean).join(", ")))));
 
 async function councillors() {
   const all = (await get("councillors.json")).sort((a, b) => a.name.split(" ").pop().localeCompare(b.name.split(" ").pop()));
-  main.append(el("h1", {}, "Councillors"), el("ul", { className: "people" }, all.filter((p) => p.now).map(person)));
+  const { size, wards } = await get("wards.json"), current = all.filter((p) => p.now);
+  const list = el("ul", { className: "people" }), areas = wards.map(([name, d]) => svg("path", { d, "data-ward": name }, svg("title", {}, name)));
+  const labels = wards.map(([name, , [x, y]]) => svg("text", { x, y }, name.split(" / ").map((part, i, a) => svg("tspan", { x, dy: i ? 48 : a.length > 1 ? -8 : 16 }, part + (i < a.length - 1 ? " /" : "")))));
+  const pick = el("select", { ariaLabel: "Ward", onchange: () => show(pick.value) }, el("option", { value: "" }, "All wards"), wards.map(([n]) => el("option", { value: n }, n)));
+  const show = (ward) => {
+    pick.value = ward;
+    history.replaceState(null, "", ward ? `?ward=${wardSlug(ward)}` : location.pathname);
+    areas.forEach((x) => x.classList.toggle("on", x.dataset.ward === ward));
+    list.replaceChildren(...current.filter((p) => !ward || p.ward === ward).map(person));
+  };
+  // the menu does the same job for keyboards and screen readers, so the map is hidden from them
+  const map = svg("svg", { viewBox: `0 0 ${size.join(" ")}`, class: "map", "aria-hidden": "true" }, areas, labels);
+  map.addEventListener("click", (e) => { const w = e.target.closest("[data-ward]")?.dataset.ward; if (w) show(w === pick.value ? "" : w); });
+  main.append(el("div", { className: "bar" }, el("h1", {}, "Councillors"), pick), el("div", { className: "wards" }, map, list));
+  show(wards.find(([n]) => wardSlug(n) === query.get("ward"))?.[0] || "");
 }
 
 async function councillor() {
   const [index, all] = await Promise.all([get("index.json"), get("councillors.json")]);
   const p = all.find((x) => x.slug === id), n = index.people.findIndex((x) => x.slug === id);
   main.append(el("div", { className: "who" }, face(p, "face big"), el("div", {}, el("h1", {}, p.name),
-    el("p", { className: "quiet" }, [p.ward, p.party].filter(Boolean).join(", ")))));
+    el("p", { className: "quiet" }, p.ward ? el("a", { href: `${root}councillors/?ward=${wardSlug(p.ward)}` }, p.ward) : "", p.ward && p.party ? ", " : "", p.party))));
   let any = false;
   for (const m of index.meetings) {
     const rows = m.items.flatMap(([text, , who]) => who.filter(([x]) => x === n).map(([, t, d]) => [numbered(text)[1], t, d]));
@@ -134,6 +190,8 @@ async function councillor() {
 
 // ---- one meeting ----
 
+const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
 async function meeting() {
   const m = await get(`m/${id}/meeting.json`);
   const video = el("video", { controls: true, playsInline: true, preload: "metadata" });
@@ -141,7 +199,13 @@ async function meeting() {
   // Safari and recent Chrome play the stream, which starts anywhere at once; others get the whole-file version
   const file = (m.hd || m.sd).replace("vod-edge-01", "dl-edge-01").replace(/\/chunklist\.m3u8$/, "");
   video.append(el("source", { src: "video.m3u8", type: "application/vnd.apple.mpegurl" }), el("source", { src: file, type: "video/mp4" }));
-  const now = el("p", { className: "now", ariaLive: "polite" });
+  const label = el("button", { onclick: () => {      // to this speech in the running order
+    const node = lit.row && !lit.row.hidden ? lit.row : lit.li;
+    if (order.scrollHeight > order.clientHeight + 4) scrollIn(node);
+    else scrollTo({ top: scrollY + node.getBoundingClientRect().top - video.offsetHeight - 8, behavior: calm() ? "auto" : "smooth" });
+    lit.node.focus({ preventScroll: true });
+  } });
+  const now = el("p", { className: "now", ariaLive: "polite", hidden: true }, label);
   const official = `https://edinburgh.public-i.tv/core/portal/webcast_interactive/${m.id}`;
   const outcome = el("details", { className: "outcome", hidden: true, open: matchMedia("(min-width: 60.01rem)").matches });
   const showOutcome = (d) => {                      // the minute's own words
@@ -181,8 +245,9 @@ async function meeting() {
   const rows = [], groups = [];
   const order = el("ol", { className: "order" }, m.items.map((it, i) => {
     const [no, title] = numbered(it.text), end = m.items[i + 1]?.s ?? m.secs;
-    const head = [el("span", { className: "no" }, no), el("span", { className: "title" }, title), el("span", { className: "quiet" }, lasts(Math.max(1, end - it.s)))];
-    const papers = it.papers.length ? el("p", { className: "papers" }, it.papers.map(([t, u]) => el("a", { href: u, target: "_blank", rel: "noopener" }, t))) : null;
+    const head = [el("span", { className: "no" }, no), el("span", { className: "title" }, title, it.decided ? el("span", { className: "tag" }, it.decided.votes.length ? "Vote" : "Decided") : ""), el("span", { className: "quiet" }, lasts(Math.max(1, end - it.s)))];
+    const links = [...it.papers, ...(it.plan ? [[`Planning application ${it.plan[0]}`, it.plan[1]]] : [])];
+    const papers = links.length ? el("p", { className: "papers" }, links.map(([t, u]) => el("a", { href: u, target: "_blank", rel: "noopener" }, t))) : null;
     const li = el("li");
     if (!it.sp.length) {
       const b = el("button", { className: "item", onclick: () => go(it.s, true) }, head);
@@ -217,12 +282,13 @@ async function meeting() {
     if (lit?.li !== row.li) { order.querySelector(".on")?.classList.remove("on"); row.li.classList.add("on"); showOutcome(row.decided); }
     if (row.box && lit?.box !== row.box) groups.forEach((g) => { g.open = g === row.box; });
     row.node.setAttribute("aria-current", "true");
-    now.textContent = row.label;
+    label.textContent = row.label;
+    now.hidden = false;
     scrollIn(row.row && !row.row.hidden ? row.row : row.li, !lit);
     lit = row;
   };
   const scrollIn = (node, first) => {                      // only the running order moves, and only where it scrolls by itself
-    if (order.scrollHeight > order.clientHeight + 4) order.scrollTo({ top: order.scrollTop + node.getBoundingClientRect().top - order.getBoundingClientRect().top - order.clientHeight / 4, behavior: first || matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    if (order.scrollHeight > order.clientHeight + 4) order.scrollTo({ top: order.scrollTop + node.getBoundingClientRect().top - order.getBoundingClientRect().top - order.clientHeight / 4, behavior: first || calm() ? "auto" : "smooth" });
   };
   video.addEventListener("timeupdate", follow);
   video.addEventListener("seeked", () => { heading = null; follow(); });
@@ -245,14 +311,19 @@ function missing() {
   main.append(el("h1", {}, "That page isn’t here"), el("p", {}, "The link may be wrong, or the meeting may not have been added yet."), el("p", {}, el("a", { href: root }, "See the latest meetings")));
 }
 
-const box = document.querySelector("header input");
+const box = document.querySelector("header input"), find = document.querySelector(".find");
+find.addEventListener("click", () => {
+  const open = document.body.classList.toggle("finding");
+  find.setAttribute("aria-expanded", open);
+  if (open) box.focus();                            // inside the tap, so phones show the keyboard
+});
 (async () => {
   try {
     if (kind === "home") {
       const index = await get("index.json"), q = (query.get("q") || "").trim().slice(0, 100);
       box.value = q;
       if (q) document.title = `${q} | ${document.title}`;
-      main.append(...(q ? results(index, q) : listing(index.meetings)).filter(Boolean));
+      main.append(...(q ? results(index, q) : listing(index)).filter(Boolean));
     } else await { meeting, councillor, councillors, missing }[kind]();
   } catch (e) {
     console.error(e);

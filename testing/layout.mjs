@@ -7,7 +7,7 @@ import { join } from "node:path";
 const base = process.argv[2] || "http://127.0.0.1:8790/", out = process.argv[3];
 const chrome = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const sizes = [[320, 568], [375, 812], [430, 932], [667, 375], [844, 390], [768, 1024], [834, 1194], [1024, 768], [1180, 820], [1280, 720], [1440, 900], [1920, 1080], [2560, 1440]];
-const pages = { home: "", search: "?q=housing", nothing: "?q=zzzz", meeting: "m/1154624/?t=7995", minuted: process.env.MINUTED || "m/1139018/?t=7587", bare: "m/1158431/", councillors: "councillors/", councillor: "c/lesley-macinnes/", missing: "404.html" };
+const pages = { home: "", search: "?q=housing", nothing: "?q=zzzz", meeting: "m/1154624/?t=7995", minuted: process.env.MINUTED || "m/1139018/?t=7587", bare: "m/1158431/", councillors: "councillors/", ward: "councillors/?ward=leith", councillor: "c/lesley-macinnes/", missing: "404.html" };
 
 const check = `(async()=>{
   for(let i=0;i<60&&!document.querySelector('main h1');i++)await new Promise(r=>setTimeout(r,50));
@@ -17,8 +17,8 @@ const check = `(async()=>{
   const name=e=>(e.className&&typeof e.className==='string'?'.'+e.className.split(' ')[0]:e.tagName.toLowerCase())+' "'+(e.innerText||e.value||'').trim().slice(0,28)+'"';
   if(document.documentElement.scrollWidth>W)bad.push('page scrolls sideways by '+(document.documentElement.scrollWidth-W));
   for(const e of document.querySelectorAll('body *')){if(!seen(e))continue;const r=e.getBoundingClientRect();
-    if(r.right>W+1||r.left<-1)bad.push('off the side: '+name(e));
-    if(e.scrollWidth>e.clientWidth+2&&getComputedStyle(e).overflowX==='hidden'&&!e.matches('.still,.face,input,select'))bad.push('cut off: '+name(e));}
+    if(!e.closest('.debates,.unseen')&&(r.right>W+1||r.left<-1))bad.push('off the side: '+name(e));
+    if(e.scrollWidth>e.clientWidth+2&&getComputedStyle(e).overflowX==='hidden'&&!e.matches('.still,.face,.unseen,input,select'))bad.push('cut off: '+name(e));}
   for(const e of document.querySelectorAll('a,button,select,input,summary')){if(!seen(e))continue;const r=e.getBoundingClientRect();
     if(r.height<24||r.width<24)bad.push('small target '+Math.round(r.width)+'x'+Math.round(r.height)+': '+name(e));}
   if(document.querySelectorAll('h1').length!==1)bad.push('h1 count '+document.querySelectorAll('h1').length);

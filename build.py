@@ -5,9 +5,10 @@ and writes plain web pages into site/. Video is never copied; it plays from the 
     python3 build.py --new 24     read up to 24 meetings not saved yet, newest first, then write the pages
     python3 build.py --new 0      only write the pages again
 """
-import argparse, html, json, re, shutil, subprocess, sys, tempfile, time
+import argparse, html, json, re, shutil, subprocess, sys, tempfile, time, zlib
 import urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
+from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -156,9 +157,9 @@ def stream_seconds(url):
     return int(sum(float(x) for x in re.findall(r"#EXTINF:([\d.]+)", fetch(url).decode("utf-8", "replace"))))
 
 
-def picture(m, path):
-    """A small still from the meeting's longest speech (or a third of the way in), made from one stream chunk."""
-    longest = max((sp for it in m["items"] for sp in it["sp"]), key=lambda sp: sp[2], default=None)
+def picture(m, path, speech=None, width=640):
+    """A small still from a speech (else the meeting's longest, or a third of the way in), made from one stream chunk."""
+    longest = speech or max((sp for it in m["items"] for sp in it["sp"]), key=lambda sp: sp[2], default=None)
     at, url, run = (longest[1] + min(20, longest[2] // 2)) if longest else m["secs"] // 3, m["hd"] or m["sd"], 0
     chunk = None
     for length, name in re.findall(r"#EXTINF:([\d.]+),[^\n]*\n([^\n]+)", fetch(url).decode("utf-8", "replace")):
@@ -171,7 +172,7 @@ def picture(m, path):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(suffix=".ts") as f:
         f.write(fetch(chunk, 40_000_000)); f.flush()
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-protocol_whitelist", "file", "-i", f.name, "-frames:v", "1", "-vf", "scale=640:-2",
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-protocol_whitelist", "file", "-i", f.name, "-frames:v", "1", "-vf", f"scale={width}:-2",
                         "-q:v", "6", "-map_metadata", "-1", str(path)], check=False, timeout=60)
 
 
@@ -251,7 +252,108 @@ def update_minutes(most=40):
         time.sleep(1)
 
 
+PLAN = re.compile(r"\b\d{2}/\d{5}/[A-Z]+\b")
+
+
+def application(pdf):
+    """The planning application a report links to, if it links to exactly one."""
+    parts = [pdf]
+    for m in re.finditer(rb"/ObjStm.{0,300}?stream\r?\n", pdf, re.S):
+        try:
+            parts.append(zlib.decompressobj().decompress(pdf[m.end():], 5_000_000))
+        except zlib.error:
+            pass
+    keys = {k for p in parts for k in re.findall(rb"citydev-portal\.edinburgh\.gov\.uk/idoxpa-web/applicationDetails\.do\?[^\s()<>]*?keyVal=([A-Z0-9]+)", p)}
+    return f"https://citydev-portal.edinburgh.gov.uk/idoxpa-web/applicationDetails.do?activeTab=summary&keyVal={keys.pop().decode()}" if len(keys) == 1 else ""
+
+
+def update_planning(most=30):
+    """Finds each planning item's official application from the Council's own report: a reference alone can't be linked to."""
+    path = DATA / "planning.json"
+    known, asked = load(path, {}), 0
+    for f in sorted((DATA / "meetings").glob("*.json"), key=lambda p: int(p.stem), reverse=True):
+        for it in load(f, {})["items"]:
+            refs = set(PLAN.findall(it["text"]))
+            papers = [u for _, u in it["papers"] if u.startswith("https://democracy.edinburgh.gov.uk/")]
+            if len(refs) != 1 or len(papers) != 1 or refs & set(known) or asked >= most:
+                continue
+            asked += 1
+            try:
+                known[refs.pop()] = application(fetch(papers[0], 40_000_000))
+            except Exception as e:
+                print("planning report failed:", papers[0], e, file=sys.stderr)
+            time.sleep(1)
+    write(path, known)
+
+
 # ---- writing ----
+
+def joined(items, anywhere=False):
+    """The webcast lists an item again when a meeting returns to it. Join the repeats that follow each other, or all of them."""
+    out, last = [], {}
+    for it in items:
+        key = " ".join(it["text"].lower().split())
+        old = last.get(key)
+        if old and (anywhere or old is out[-1]):
+            old["sp"] = old["sp"] + it["sp"]
+            old["papers"] = old["papers"] + [p for p in it["papers"] if p not in old["papers"]]
+        else:
+            last[key] = {**it}
+            out.append(last[key])
+    return out
+
+
+ROUTINE = re.compile(r"order of business|declarations? of interests?|deputations?|minutes?\b|(?:forward )?work programme|rolling actions|business bulletin|start of meeting|agenda reports pack|appointment of convener", re.I)
+
+
+def debates(m, roster):
+    """The front page's debates, by rule rather than taste: the longest, each led by the longest speech
+    from a councillor not already shown. Whoever speaks on the most items is chairing, so doesn't lead one."""
+    items = joined(m["items"], anywhere=True)
+    member = {i for i, (name, _) in enumerate(m["people"]) if person_key(name) in roster or is_member(name)}
+    on = Counter(p for it in items for p in {p for p, _, _ in it["sp"]} & member)
+    chair = on.most_common(1)[0][0] if on else None
+    spoken = lambda i: sum(d for p, _, d in items[i]["sp"] if p in member)
+    out, used = [], {chair}
+    for i in sorted(range(len(items)), key=spoken, reverse=True):
+        if len(out) == 5:
+            break
+        if ROUTINE.match(re.sub(r"^\d+(?:\.\d+)*\.?\s*(?:[a-z]{1,2}\))?\s*", "", items[i]["text"], flags=re.I)):
+            continue
+        lead = max((sp for sp in items[i]["sp"] if sp[0] in member - used and sp[2] >= 60), key=lambda sp: sp[2], default=None)
+        if lead:
+            used.add(lead[0])
+            best = {}
+            for sp in items[i]["sp"]:                # each councillor's longest speech here, longest first
+                if sp[0] in member and sp[0] != chair and sp[2] >= 10 and sp[2] > best.get(sp[0], (0, 0, 0))[2]:
+                    best[sp[0]] = sp
+            out.append((i, lead, sorted(best.values(), key=lambda sp: -sp[2])[:5]))
+    # the Leader's report is nearly always the longest: it goes last, so one person doesn't always top the page
+    return sorted(out, key=lambda x: bool(re.search(r"leader.?s report", items[x[0]]["text"], re.I)))
+
+
+def latest_full_council():
+    found = [m for p in (DATA / "meetings").glob("*.json") if (m := load(p, {})).get("title") == "City of Edinburgh Council" and any(it["sp"] for it in m["items"])]
+    return max(found, key=lambda m: m["when"], default=None)
+
+
+def front_pictures():
+    m = latest_full_council()
+    if not m or not shutil.which("ffmpeg"):
+        return
+    keep = set()
+    for n, (_, lead, _) in enumerate(debates(m, load(DATA / "councillors.json", {}))):
+        path = DATA / "front" / f"{m['id']}-{lead[1]}.jpg"
+        keep.add(path.name)
+        if not path.exists():
+            try:
+                picture(m, path, lead, 640 if n else 1100)
+            except Exception as e:
+                print("front picture failed:", e, file=sys.stderr)
+    for old in (DATA / "front").glob("*.jpg"):       # only the latest Full Council is on the front page
+        if old.name not in keep:
+            old.unlink()
+
 
 def pages(address):
     esc = lambda s: html.escape(str(s), quote=True)
@@ -269,7 +371,7 @@ def pages(address):
 
     roster, seen = load(DATA / "councillors.json", {}), {}
     meetings = sorted((load(p, {}) for p in (DATA / "meetings").glob("*.json")), key=lambda m: (m["when"], m["id"]), reverse=True)
-    index, order = [], []
+    index, order, planning = [], [], load(DATA / "planning.json", {})
     for m in meetings:
         who = []
         for name, role in m["people"]:
@@ -284,7 +386,7 @@ def pages(address):
             else:
                 who.append(-1)
         rows = []
-        for it in m["items"]:
+        for it in joined(m["items"], anywhere=True):  # one search result for each item
             by = {}
             for p, s, d in it["sp"]:
                 if who[p] >= 0:
@@ -299,8 +401,9 @@ def pages(address):
         index[-1]["pic"] = int(has)
         out = {**m, "pic": int(has), "who": [seen[order[w]]["slug"] if w >= 0 else "" for w in who]}
         found = load(DATA / "minutes" / f"{m['id']}.json", {}).get("items") or []
-        out["items"] = [{**it, **({"decided": {k: d[k] for k in ("text", "votes", "url")}} if (d := minutes.match(it["text"], found)) else {})}
-                        for it in m["items"]]
+        plan = lambda text: next(([r, planning[r]] for r in PLAN.findall(text) if planning.get(r)), None)
+        out["items"] = [{**it, **({"plan": p} if (p := plan(it["text"])) else {}), **({"decided": {k: d[k] for k in ("text", "votes", "url")}} if (d := minutes.match(it["text"], found)) else {})}
+                        for it in joined(m["items"])]
         write(SITE / "m" / str(m["id"]) / "meeting.json", out)
         if has:
             shutil.copy(pic, SITE / "m" / str(m["id"]) / "picture.jpg")
@@ -318,7 +421,19 @@ def pages(address):
     people = [seen[k] for k in order]
     for p in people:
         p["photo"] = has_face(p["slug"])
-    write(SITE / "index.json", {"people": people, "meetings": index})
+    front, top = None, latest_full_council()
+    if top:
+        leads = []
+        shown = joined(top["items"], anywhere=True)
+        person = lambda p: order.index(person_key(top["people"][p][0]))
+        for i, (_, s, _), best in debates(top, roster):
+            still = DATA / "front" / f"{top['id']}-{s}.jpg"
+            if still.exists():
+                shutil.copy(still, SITE / "m" / str(top["id"]) / f"{s}.jpg")
+            leads.append({"item": i, "start": min(t for _, t, _ in shown[i]["sp"]), "still": f"{s}.jpg" if still.exists() else "picture.jpg",
+                          "who": [[person(p), t, d] for p, t, d in best]})
+        front = {"id": top["id"], "leads": leads} if leads else None
+    write(SITE / "index.json", {"people": people, "meetings": index, "front": front})
     for k, p in roster.items():                      # current councillors get a page even before they've spoken
         if k not in seen:
             people.append({"slug": slug(k), **p, "photo": has_face(slug(k))})
@@ -342,4 +457,6 @@ if __name__ == "__main__":
     if a.new:
         update(a.new)
         update_minutes()
+        update_planning()
+        front_pictures()
     pages(a.address.rstrip("/") + "/" if a.address else "")
