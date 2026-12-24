@@ -6,7 +6,7 @@ and writes plain web pages into site/. Video is never copied; it plays from the 
     python3 build.py --new 0      only write the pages again
 """
 import argparse, html, json, re, shutil, subprocess, sys, tempfile, time, zlib
-import urllib.parse, urllib.request
+import urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from collections import Counter
 from datetime import date, datetime, timedelta
@@ -94,6 +94,7 @@ def councillors():
             photo = get("photobigurl").replace("http://", "https://")
             name = get("fullusername")
             out[person_key(name)] = {
+                "id": get("councillorid"),
                 "name": re.sub(r"^(Councillor|Cllr) ", "", name), "party": get("politicalpartytitle"),
                 "ward": re.sub(r"^Ward\s+\d+\s*-\s*", "", clean(clean(ward.findtext("wardtitle")))),
                 "photo": photo if photo.startswith("https://democracy.edinburgh.gov.uk/") else ""}
@@ -258,6 +259,76 @@ def update_minutes(most=40):
         time.sleep(1)
 
 
+COUNCILLOR = "https://democracy.edinburgh.gov.uk/mgUserInfo.aspx?UID="
+PROVOST = "https://www.edinburgh.gov.uk/lord-provost"
+PAYMENTS = "https://www.edinburgh.gov.uk/downloads/download/13434/payments-to-elected-members"
+
+
+def update_posts(most=10):
+    """Reads some councillors' committees from their Council pages, longest-unread first, so each is read about once a week.
+    Few and slow, as the Council's site turns away anyone who asks for them all at once. Also who the Lord Provost is."""
+    path, roster, today = DATA / "posts.json", load(DATA / "councillors.json", {}), date.today().isoformat()
+    have = load(path, {"provost": "", "posts": {}})
+    posts = {k: v for k, v in have["posts"].items() if k in roster}
+    for key in sorted(roster, key=lambda k: posts.get(k, {}).get("asked", ""))[:most]:
+        try:
+            page = fetch(COUNCILLOR + str(int(roster[key]["id"]))).decode("utf-8", "replace")
+            part = re.search(r"<h2[^>]*>\s*Committee appointments\s*</h2>(.*?)(?=<h2|$)", page, re.S)
+            rows = [clean(re.sub("<[^>]+>", "", x)) for x in re.findall(r"<li[^>]*>(.*?)</li>", part[1], re.S)] if part else []
+            if "City of Edinburgh Council" not in rows:  # every councillor sits on it, so the page wasn't read properly
+                raise ValueError("no committees found")
+            chairs = [re.fullmatch(r"(.+?) \((Vice-Convener|Convener|Vice-Chair|Chair)\)", x) for x in rows]
+            posts[key] = {"asked": today, "chairs": [[m[2], m[1]] for m in chairs if m],
+                          "sits": [x for x, m in zip(rows, chairs) if not m and x != "City of Edinburgh Council"]}
+        except urllib.error.HTTPError as e:
+            print("posts stopped:", e, file=sys.stderr)
+            break
+        except Exception as e:
+            print("posts", key, "failed:", e, file=sys.stderr)
+        time.sleep(2)
+    provost = have["provost"]
+    try:
+        found = re.search(r"Councillor ([^<>.]{3,60}?) was elected as the \d+", clean(re.sub("<[^>]+>", " ", fetch(PROVOST).decode("utf-8", "replace"))))
+        provost = person_key(found[1]) if found else provost
+    except Exception as e:
+        print("Lord Provost not checked:", e, file=sys.stderr)
+    write(path, {"provost": provost, "posts": posts})
+
+
+def side(party):
+    """The group a councillor sits with."""
+    return "Independent" if "independent" in party.lower() else "Scottish Labour" if "labour" in party.lower() else party
+
+
+def leaders():
+    """static/leaders.json, kept by hand as parties choose their own leaders. Leaves out anyone who has left the council or that party."""
+    named, roster = load(STATIC / "leaders.json", {}), load(DATA / "councillors.json", {})
+    good = [person_key(n) for g, names in named["groups"].items() for n in names if side(roster.get(person_key(n), {}).get("party", "")) == g]
+    return person_key(named["leader"]) if person_key(named["leader"]) in roster else "", good
+
+
+def check_leaders():
+    """Says when static/leaders.json needs a look: someone has moved on, or the Council has put out a newer list to compare it with."""
+    named, posts, wrong = load(STATIC / "leaders.json", {}), load(DATA / "posts.json", {}).get("posts", {}), []
+    leader, good = leaders()
+    wrong += [f"{n} has left the council or the {g} group" for g, names in named["groups"].items() for n in names if person_key(n) not in good]
+    if posts and ["Convener", "Policy and Sustainability Committee"] not in posts.get(leader, {}).get("chairs", []):
+        wrong.append(f"{named['leader']} no longer chairs Policy and Sustainability, as the Council Leader does")
+    papers = [int(u.rsplit("=", 1)[1]) for f in (DATA / "meetings").glob("*.json") for it in load(f, {})["items"]
+              if re.search(r"review of appointments to committees", it["text"], re.I) for t, u in it["papers"] if "Appendices" in t and re.search(r"=\d+$", u)]
+    if max(papers, default=0) > named["compared"]["appointments"]:
+        wrong.append(f"new appointments report: https://democracy.edinburgh.gov.uk/mgConvert2PDF.aspx?ID={max(papers)}")
+    try:
+        files = [int(n) for n in re.findall(r"/downloads/file/(\d+)/payments-to-councillors", fetch(PAYMENTS).decode("utf-8", "replace"))]
+        if not files or files[0] != named["compared"]["payments"]:     # newest first
+            wrong.append(f"new list of payments to councillors: {PAYMENTS}")
+    except Exception as e:
+        print("payments not checked:", e, file=sys.stderr)
+    if wrong:
+        sys.exit("Check static/leaders.json:\n  " + "\n  ".join(wrong))
+    print("Leaders are up to date with the Council's lists.")
+
+
 PLAN = re.compile(r"\b\d{2}/\d{5}/[A-Z]+\b")
 
 
@@ -367,7 +438,7 @@ def pages(address):
     esc = lambda s: html.escape(str(s), quote=True)
     if SITE.exists():
         shutil.rmtree(SITE)
-    shutil.copytree(STATIC, SITE, ignore=shutil.ignore_patterns("page.html", ".DS_Store"))
+    shutil.copytree(STATIC, SITE, ignore=shutil.ignore_patterns("page.html", "leaders.json", ".DS_Store"))
     shell = (STATIC / "page.html").read_text("utf-8")
 
     def page(path, kind, title, about, root, image="", ident=""):
@@ -381,6 +452,8 @@ def pages(address):
     meetings = sorted((load(p, {}) for p in (DATA / "meetings").glob("*.json")), key=lambda m: (m["when"], m["id"]), reverse=True)
     index, order, planning = [], [], load(DATA / "planning.json", {})
     for m in meetings:
+        full = m["title"] == "City of Edinburgh Council"
+        m["title"] = "Full Council" if full else m["title"]   # what the pages call it; data/ keeps the Council's name
         who = []
         for name, role in m["people"]:
             key = person_key(name)
@@ -422,7 +495,7 @@ def pages(address):
                 lines += [f"#EXT-X-STREAM-INF:BANDWIDTH={rate}", url]
         write(SITE / "m" / str(m["id"]) / "video.m3u8", "\n".join(lines) + "\n")
         day = datetime.fromisoformat(m["when"])
-        page(f"m/{m['id']}", "meeting", m["title"], f"{day:%A} {day.day} {day:%B %Y}", "../../", f"m/{m['id']}/picture.jpg" if has else "", m["id"])
+        page(f"m/{m['id']}", "meeting", "Full Council, Edinburgh" if full else m["title"], f"{day:%A} {day.day} {day:%B %Y}", "../../", f"m/{m['id']}/picture.jpg" if has else "", m["id"])
     for f in (DATA / "portraits").glob("*.jpg"):
         (SITE / "faces").mkdir(exist_ok=True)
         shutil.copy(f, SITE / "faces" / f.name)
@@ -447,6 +520,9 @@ def pages(address):
         if k not in seen:
             people.append({"slug": slug(k), **p, "photo": has_face(slug(k))})
     write(SITE / "councillors.json", [{**p, "now": int(person_key(p["name"]) in roster)} for p in people])
+    held, (leader, groups) = load(DATA / "posts.json", {}), leaders()
+    write(SITE / "posts.json", {"leader": slug(leader), "provost": slug(held.get("provost", "")), "groups": [slug(k) for k in groups],
+                                "posts": {slug(k): {"id": p.get("id", ""), **{x: held.get("posts", {}).get(k, {}).get(x, []) for x in ("chairs", "sits")}} for k, p in roster.items()}})
     for p in people:
         page(f"c/{p['slug']}", "councillor", p["name"], "Speeches at Edinburgh council meetings", "../../", "", p["slug"])
     page(".", "home", NAME, "Watch and search City of Edinburgh Council meetings", "./")
@@ -462,10 +538,14 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--new", type=int, default=24)
     ap.add_argument("--address", default="", help="the site's web address, for link previews")
+    ap.add_argument("--check-leaders", action="store_true", help="only say whether static/leaders.json needs a look")
     a = ap.parse_args()
+    if a.check_leaders:
+        sys.exit(check_leaders())
     if a.new:
         update(a.new)
         update_minutes()
         update_planning()
+        update_posts()
         front_pictures()
     pages(a.address.rstrip("/") + "/" if a.address else "")

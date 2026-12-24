@@ -1,0 +1,11 @@
+{
+  "leader": "Jane Meagher",
+  "groups": {
+    "Scottish National Party": ["Lesley Macinnes"],
+    "Scottish Liberal Democrats": ["Edward Thornley"],
+    "Scottish Labour": ["Jane Meagher"],
+    "Scottish Green Party": ["Alys Mumford", "Ben Parker"],
+    "Scottish Conservatives": ["Iain Whyte"]
+  },
+  "compared": { "payments": 40117, "appointments": 98568 }
+}
