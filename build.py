@@ -455,6 +455,7 @@ img, svg, i, b { position: absolute; }
 .still { right: 0; top: 0; width: 640px; height: 630px; object-fit: cover; }
 .still + i { right: 0; top: 0; width: 642px; height: 630px; background: linear-gradient(90deg, #6b1d31, #6b1d3100 38%); }
 .tag { left: 56px; top: 52px; padding: 13px 22px; border-radius: 8px; background: #ffd35c; color: #4c1121; font-size: 32px; line-height: 1.1; letter-spacing: 0; }
+small { display: block; margin-top: 22px; color: #ffd35c; font-size: 40px; letter-spacing: 0; }
 .play { right: 48px; bottom: 48px; width: 112px; }
 </style>BODY<script>
 const h = document.querySelector("h1");              // the largest size that fits
@@ -483,7 +484,7 @@ def draw(body, path, pictures={}):
 
 
 def brief(title):
-    """A topic short enough for a picture: a planning application becomes its address."""
+    """A topic short enough for a shared link: a planning application becomes its address."""
     title = re.sub(r"^(?:[a-z]\)\s*|petitions? for consideration\s*[-–—:]\s*|TRO[-/\w]*\s*[-–—]\s*(?:objection report,\s*)?)", "", title, flags=re.I)
     title = title[:1].upper() + title[1:]
     if place := re.match(r"(.+?),(?: New Town,)?\s*Edinburgh\s*(?:$|[(,]|[-–—] )", title):
@@ -511,7 +512,7 @@ def topics(m, roster):
 
 
 def cards(only=None):
-    """The pictures shown with shared links: the site's own, one for each councillor, and one for each meeting with a topic."""
+    """The pictures shown with shared links: the site's own, one for each councillor, and one for each meeting."""
     if not browser() or not shutil.which("ffmpeg"):
         return
     size, _, wards = (load(STATIC / "wards.json", {})[k] for k in ("size", "credit", "wards"))
@@ -524,14 +525,17 @@ def cards(only=None):
             jobs[f"{slug(key)}.jpg"] = lambda path, p=p, face=face: draw('<img class="face" src="face.jpg">' + area("left:470px;top:30px;width:690px;height:570px", slug(p["ward"].lower())), path, {"face.jpg": face})
     for f in (DATA / "meetings").glob("*.json"):
         m = load(f, {})
-        if found := topics(m, roster):
-            def meeting_card(path, m=m, name=found[0][0], speech=found[0][1]):
-                with tempfile.TemporaryDirectory() as d:
-                    still = Path(d) / "still.jpg"
-                    picture(m, still, speech, 1120)
-                    draw('<img class="still" src="still.jpg"><i></i>' + PLAY + '<b class="tag">Edinburgh Council</b>'
-                         f'<h1 data-size="100" data-tall="400" data-middle="345" style="left:56px;width:540px">{html.escape(name)}</h1>', path, {"still.jpg": still})
-            jobs[f"{m['id']}-{found[0][1][1]}.jpg"] = meeting_card      # a new main topic means a new name, so a new picture
+        def meeting_card(path, m=m):                 # its name, not a topic: a link to any debate or speech shows this too
+            said, day = topics(m, roster), datetime.fromisoformat(m["when"])
+            name = "Full Council" if m["title"] == "City of Edinburgh Council" else m["title"]
+            mine = [sp for it in m["items"] for sp in it["sp"] if person_key(m["people"][sp[0]][0]) in roster]
+            speech = said[0][1] if said else max(mine, key=lambda sp: sp[2], default=None)
+            with tempfile.TemporaryDirectory() as d:
+                still = Path(d) / "still.jpg"
+                picture(m, still, speech, 1120)
+                draw('<img class="still" src="still.jpg"><i></i>' + PLAY + '<b class="tag">Edinburgh Council</b>'
+                     f'<h1 data-size="88" data-tall="400" data-middle="345" style="left:56px;width:540px">{html.escape(name).replace("Sub-", "Sub&#8209;")}<small>{day.day} {day:%B %Y}</small></h1>', path, {"still.jpg": still})
+        jobs[f"{m['id']}.jpg"] = meeting_card
     for name, job in jobs.items():
         path = DATA / "cards" / name
         if path.exists() or (only and not only(name)):
@@ -667,8 +671,8 @@ def pages(address):
             for p, s, _ in who:
                 spoke.setdefault(people[p]["slug"], {}).setdefault((path, title), []).append(link(f"../../{path}/?t={s}", subject(t)))
         page(path, "meeting", f"{title} | {NAME}", f"Watch the {m['title']} meeting of {when}" + (f", including {'; '.join(textwrap.shorten(t, 70, placeholder='…') for t in main)}." if main else "."), "../../",
-             card(f"{m['id']}-{told[0][1][1]}" if told else ""), m["id"], f"<h1>{esc(m['title'])}</h1><p>{when}</p>" + (listed(items) if items else ""),
-             (("Edinburgh " if m["title"] == "Full Council" else "") + title, f"Also debated: {' and '.join(t for t, _ in told[1:3])}.".replace("….", "…") if len(told) > 1 else f"Watch the meeting of {when}."))
+             card(m["id"]), m["id"], f"<h1>{esc(m['title'])}</h1><p>{when}</p>" + (listed(items) if items else ""),
+             (("Edinburgh " if m["title"] == "Full Council" else "") + title, f"Debates include {' and '.join(t for t, _ in told[:2])}.".replace("….", "…") if told else f"Watch the meeting of {when}."))
     for p in people:
         part = ", ".join(x for x in (p.get("ward"), p.get("party")) if x)
         text = f"<h1>{esc(p['name'])}</h1><p>{esc(part)}</p>" + "".join(f"<h2>{link(f'../../{path}/', title)}</h2>{listed(said)}" for (path, title), said in list(spoke.get(p["slug"], {}).items())[:20])
