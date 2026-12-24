@@ -561,7 +561,7 @@ def pages(address):
     def page(path, kind, title, about, root, image="", ident="", text="", share=None):
         """share is the title and line under a shared link's picture; text is what search engines and people without JavaScript read; app.js replaces it with the full page."""
         place = "" if path == "." else f"{path}/"
-        extra = f'<meta property="og:image" content="{esc(address + image)}"><meta name="twitter:card" content="summary_large_image">' if address and image else ""
+        extra = f'<meta property="og:image" content="{esc(address + image)}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image">' if address and image else ""
         if address and kind != "missing":            # no canonical link or og:url: some apps would share those and lose a speech's ?t=
             places.append(address + place)
         out = shell
