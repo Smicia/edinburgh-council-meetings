@@ -487,7 +487,12 @@ async function meeting() {
 
   let lit = null;
   const follow = () => {
-    const t = (heading ?? video.currentTime) + 0.5, row = rows.findLast((r) => r.s <= t);
+    const t = (heading ?? video.currentTime) + 0.5;
+    let row = rows.findLast((r) => r.s <= t);
+    if (row?.row?.hidden) {                         // a short remark not on show: stay with the speaker before it, or go to the item's first
+      const shown = rows.filter((r) => r.box === row.box && !r.row.hidden);
+      row = shown.findLast((r) => r.s <= t) || shown[0];
+    }
     if (!row || row === lit) return;
     lit?.node.removeAttribute("aria-current");
     if (lit?.li !== row.li) { order.querySelector(".on")?.classList.remove("on"); row.li.classList.add("on"); showOutcome(row.it.decided); }
