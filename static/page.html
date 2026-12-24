@@ -6,9 +6,10 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.public-i.tv; img-src 'self'; media-src 'self' blob: https://*.public-i.tv; base-uri 'none'; form-action 'self'">
 <title>{{TITLE}}</title>
 <meta name="description" content="{{ABOUT}}">
-<meta property="og:title" content="{{TITLE}}">
-<meta property="og:description" content="{{ABOUT}}">
+<meta property="og:title" content="{{SHARE}}">
+<meta property="og:description" content="{{LINE}}">
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="Edinburgh Council Meetings">
 {{EXTRA}}
 <meta name="theme-color" content="#6b1d31">
 <link rel="icon" href="{{ROOT}}mark.svg" type="image/svg+xml">
@@ -25,14 +26,15 @@
   </form>
   <nav aria-label="Main"><button class="find" aria-expanded="false" aria-controls="search">Search</button><a href="{{ROOT}}councillors/">Councillors</a></nav>
 </header>
-<main id="main" tabindex="-1"><noscript>This site needs JavaScript to play and search meetings.</noscript></main>
+<main id="main" tabindex="-1">{{TEXT}}<noscript>This site needs JavaScript to play and search meetings.</noscript></main>
 <footer>
 <details class="extra">
   <summary>Credits</summary>
   <div>
   <p>An unofficial, non-commercial site.</p>
-  <p>Footage and stills: City of Edinburgh Council, webcast by Public-i. Agendas, papers, minutes, portraits and councillor details: City of Edinburgh Council. Speakers are as listed on the webcast, which can be wrong.</p>
-  <p>Ward boundaries: Copyright City of Edinburgh Council, contains Ordnance Survey data &copy; Crown copyright and database right 2026. Open Government Licence v3.0.</p>
+  <p><b>Footage and stills:</b> City of Edinburgh Council, webcast by Public-i. Speakers are as listed on the webcast, which can be wrong.</p>
+  <p><b>Agendas, papers, minutes, portraits and councillor details:</b> City of Edinburgh Council.</p>
+  <p><b>Ward boundaries:</b> Copyright City of Edinburgh Council, contains Ordnance Survey data &copy; Crown copyright and database right 2026. Open Government Licence v3.0.</p>
   <p><a id="official" href="https://edinburgh.public-i.tv/core/portal/webcasts" target="_blank" rel="noopener">Official webcasts</a></p>
   </div>
 </details>
