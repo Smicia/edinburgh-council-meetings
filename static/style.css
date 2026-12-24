@@ -238,7 +238,11 @@ a.speaker:hover strong { text-decoration: underline; }
 .order [aria-current] .quiet { color: var(--ink); }
 .order ul button.all { display: block; color: var(--madder); padding-left: 5.7rem; }
 .papers a { padding: .15rem 0; }
-.outcome a { display: inline-block; padding: .2rem 0; }
+.record { max-width: 54rem; margin: 0 1.25rem 2.5rem; }
+.record h2 { display: inline; margin: 0; font-size: inherit; }
+.record h3 { font-size: 1rem; line-height: 1.35; margin: 1.4rem 0 .3rem; overflow-wrap: anywhere; }
+.record p { margin: 0 0 .5rem; overflow-wrap: anywhere; }
+.record a, .outcome a { display: inline-block; padding: .2rem 0; }
 .papers { display: grid; justify-items: start; gap: .2rem; margin: 0; padding: 0 1rem .9rem 4.1rem; font-size: .94rem; }
 .now .papers { padding: 0; margin-top: 1rem; }
 .order .on .papers { display: none; }                /* they're under the video instead */

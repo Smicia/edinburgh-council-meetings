@@ -7,7 +7,7 @@ import { join } from "node:path";
 const base = process.argv[2] || "http://127.0.0.1:8790/", out = process.argv[3];
 const chrome = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const sizes = [[320, 568], [375, 812], [430, 932], [667, 375], [844, 390], [768, 1024], [834, 1194], [1024, 768], [1180, 820], [1280, 720], [1440, 900], [1920, 1080], [2560, 1440]];
-const pages = { home: "", search: "?q=housing", nothing: "?q=zzzz", meeting: "meetings/2026-12-10-full-council/?t=7995", minuted: process.env.MINUTED || "meetings/2026-10-29-full-council/?t=7587", bare: "meetings/2026-12-18-licensing-board/", councillors: "councillors/", ward: "councillors/?ward=leith", councillor: "councillors/lesley-macinnes/", leader: "councillors/jane-meagher/", missing: "404.html" };
+const pages = { home: "", search: "?q=housing", nothing: "?q=zzzz", meeting: "meetings/2026-12-10-full-council/#t=7995", minuted: process.env.MINUTED || "meetings/2026-10-29-full-council/#t=7587", bare: "meetings/2026-12-18-licensing-board/", councillors: "councillors/", ward: "councillors/?ward=leith", councillor: "councillors/lesley-macinnes/", leader: "councillors/jane-meagher/", missing: "404.html" };
 
 const check = `(async()=>{
   for(let i=0;i<60&&!document.querySelector('main h1');i++)await new Promise(r=>setTimeout(r,50));

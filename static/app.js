@@ -1,6 +1,7 @@
 "use strict";
 const { root, kind, id } = document.body.dataset;
 const main = document.getElementById("main");
+const record = main.querySelector(".record");         // what the meeting decided, shown again under the player
 main.querySelector(".text")?.remove();               // the plain version, for search engines
 const query = new URLSearchParams(location.search);
 
@@ -32,7 +33,7 @@ const lasts = (s) => {
   const m = Math.round(s / 60);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} hr${m % 60 ? ` ${m % 60} min` : ""}`;
 };
-const at = (meeting, s) => `${root}meetings/${meeting.path}/?t=${s}`;
+const at = (meeting, s) => `${root}meetings/${meeting.path}/#t=${s}`;    // after a #, so each meeting has one address for search engines
 const plain = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[’']/g, "");
 /** "7 b) Motion by…" → ["7.2", "Motion by…"], the way the Council's papers number it */
 const numbered = (text) => {
@@ -360,6 +361,9 @@ function player(video, secs, where, move) {
   return { box, draw };
 }
 
+/** The time in the address, as in #t=7995 */
+const placed = () => +(location.hash.match(/^#t=(\d+)/)?.[1] || 0);
+
 async function meeting() {
   const m = await get("./meeting.json");
   const video = el("video", { playsInline: true, preload: "metadata" });
@@ -406,7 +410,7 @@ async function meeting() {
     menu.hidden = true;
     share.setAttribute("aria-expanded", "false");
     const url = new URL(location.pathname, location.origin);
-    if (s) url.searchParams.set("t", s);
+    if (s) url.hash = `t=${s}`;
     if (navigator.share && matchMedia("(pointer: coarse)").matches) return navigator.share({ title: words, text: words, url: url.href }).catch(() => {});
     try { await navigator.clipboard.writeText(url.href); share.textContent = "Link copied"; }
     catch { prompt("Copy this link", url.href); }
@@ -437,7 +441,9 @@ async function meeting() {
   let heading = null;                               // a jump still on its way
   const ready = new Promise((done) => (video.readyState ? done() : video.addEventListener("loadedmetadata", done, { once: true })));
   const go = async (s, play) => {
-    history.replaceState(null, "", s ? `?t=${s}` : location.pathname);
+    // some phones share the canonical address instead of the one in the bar, which would lose the time. Search engines never get here with a #
+    if (play || placed()) document.querySelector("link[rel=canonical]")?.remove();
+    history.replaceState(null, "", location.pathname + (s ? `#t=${s}` : ""));
     if (play) video.play().catch(() => {});         // inside the tap, or phones refuse
     heading = s;
     follow();                                       // marked at once, without waiting for the video
@@ -517,8 +523,10 @@ async function meeting() {
     el("div", { className: "about" }, el("div", { className: "bar" }, el("div", {}, el("h1", {}, m.title), el("p", { className: "quiet" }, day(m.when, { weekday: "long", day: "numeric", month: "long", year: "numeric" }))), sharing),
       now, outcome),
     m.items.length ? order : null));
-  const start = Math.min(Math.max(0, parseInt(query.get("t"), 10) || 0), Math.max(0, m.secs - 1));
-  if (start) { video.removeAttribute("poster"); go(start, false); }
+  if (record) main.append(record);
+  const open = (t) => { const s = Math.min(t, Math.max(0, m.secs - 1)); if (s) { video.removeAttribute("poster"); go(s, false); } };
+  open(placed() || parseInt(query.get("t"), 10) || 0);   // search engines link to a moment with ?t=
+  addEventListener("hashchange", () => open(placed()));  // a link to another moment, pasted while this meeting is open
 }
 
 // ---- start ----
