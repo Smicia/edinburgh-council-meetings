@@ -575,7 +575,7 @@ def main_debates(m, whole, roster):
 
 def played(it, member):
     """A debate as its own page plays it. The meeting may leave it for other business: gaps over five minutes are skipped, and a stray minute filed far from the rest is dropped.
-    skips are those gaps, roll the speeches [from, to) that are only councillors answering their names in a vote."""
+    skips are those gaps, roll the speeches [from, to) that are only a vote: councillors answering their names, or, when they vote by button, the clerk alone announcing it and the result."""
     parts = []
     for x in sorted(it["sp"], key=lambda x: x[1]):
         if not parts or x[1] - max(s + d for _, s, d in parts[-1]) > 300:
@@ -590,6 +590,12 @@ def played(it, member):
             j += 1
         if len(names) >= 8:                          # starts where the clerk announced it, just before the first name
             roll.append([next((k for k in range(i, max(i - 4, -1), -1) if sp[k][0] not in member and sp[k][2] >= 15), i), j])
+        else:
+            j = i
+            while j < len(sp) and sp[j][0] == sp[i][0] not in member and sp[j][2] <= 90:
+                j += 1
+            if j - i >= 2:                           # the minutes record a vote each time the clerk speaks more than once in a row
+                roll.append([i, j])
         i = max(j, i + 1)
     return {**it, "sp": sp, "end": spans[-1][1], "length": sum(d for _, _, d in sp), "skips": [[a[1], b[0]] for a, b in zip(spans, spans[1:])], "roll": roll}
 

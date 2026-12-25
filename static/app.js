@@ -39,6 +39,20 @@ const at = (meeting, s) => {
   return `${root}meetings/${meeting.path}/${page ? `${page}/` : ""}${page && s <= first ? "" : `#t=${s}`}`;
 };
 const plain = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[’']/g, "");
+const words = (s) => plain(s).split(/[^a-z0-9]+/).filter(Boolean);
+/** A word without a simple ending, to compare with another: lane and lanes, cycle and cycling, policy and policies */
+const stem = (w) => w.replace(/y$/, "i").replace(/^(.{3,}?)(?:ings?|es|e)$|^(.{2,}[^s])s$/, "$1$2");
+/** How well a typed word matches some text: 2 for a whole word or its plural, 1 for the start of a word or another ending, 0 for neither. Every search uses this */
+const fits = (w, text) => Math.max(0, ...words(text).map((x) => x.startsWith(w) + (stem(x) === stem(w))));
+/** The same for an agenda item. Its original title isn't shown, so only a whole word there counts */
+const fitsItem = (w, text) => fits(w, subject(text)) || +(fits(w, text) === 2);
+/** One letter wrong, missing, extra or swapped */
+const slip = (a, b) => {
+  let n = 0;
+  while (n < a.length && a[n] === b[n]) n++;
+  const [x, y] = [a.slice(n), b.slice(n)];
+  return x.slice(1) === y.slice(1) || x.slice(1) === y || x === y.slice(1) || (x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2));
+};
 /** "7 b) Motion by…" → ["7.2", "Motion by…"], the way the Council's papers number it */
 const numbered = (text) => {
   const m = text.match(/^(\d+)\s*([a-z]{1,2})\)\s*(.+)$/i);
@@ -133,7 +147,6 @@ const parts = (text) => {
   return { title, by, from };
 };
 const subject = (text) => parts(text).title;
-const words = (s) => plain(s).split(/[^a-z0-9]+/).filter(Boolean);
 const rank = (label) => /^main/i.test(label) ? 0 : /^(append|annex)/i.test(label) ? 2 : 1;   // the main paper, then others, then annexes and appendices
 /** What to call each paper. The Council's file names mostly repeat the item's title, so only what they add is kept. */
 const papersOf = (it) => {
@@ -249,21 +262,19 @@ function listing(index) {
 }
 
 function results(index, q, areas) {
-  const words = plain(q).split(/[^a-z0-9]+/).filter(Boolean);
-  const names = index.people.map((p) => plain(p.name));
-  const people = words.length ? index.people.filter((_, i) => words.every((w) => names[i].split(/[^a-z0-9]+/).some((n) => n.startsWith(w)))) : [];
+  const asked = words(q), begins = (w, name) => words(name).some((n) => n.startsWith(w));
+  let people = asked.length ? index.people.filter((p) => asked.every((w) => begins(w, p.name))) : [];
   const hits = [];
-  for (const m of words.length ? index.meetings : []) {
-    const where = plain(`${m.title} ${m.title === "Full Council" ? "City of Edinburgh Council " : ""}${day(m.when)}`);
+  for (const m of asked.length ? index.meetings : []) {
+    const where = `${m.title} ${m.title === "Full Council" ? "City of Edinburgh Council " : ""}${day(m.when)}`, there = asked.map((w) => fits(w, where));
     for (const [text, s, who] of m.items) {
-      const said = who.filter(([p]) => words.some((w) => names[p].split(/[^a-z0-9]+/).some((n) => n.startsWith(w))));
-      const hay = plain(`${text} ${subject(text)}`), rest = said.map(([p]) => names[p]).join(" ");
+      const said = who.filter(([p]) => asked.some((w) => begins(w, index.people[p].name)));
+      const own = asked.map((w) => Math.max(fitsItem(w, text), ...said.map(([p]) => 2 * begins(w, index.people[p].name))));
       // something must match the item or a speaker, not only the committee's name
-      if (words.every((w) => `${hay} ${where} ${rest}`.includes(w)) && (said.length || words.some((w) => hay.includes(w)))) hits.push({ m, text, s, who: said.length ? said : who });
+      if (own.some(Boolean) && own.every((n, i) => n || there[i])) hits.push({ m, text, s, who: said.length ? said : who, well: own.every((n, i) => Math.max(n, there[i]) === 2) });
     }
   }
-  const starts = (h) => words.every((w) => ` ${plain(`${h.text} ${h.m.title} ${h.who.map(([p]) => names[p]).join(" ")}`).replace(/[^a-z0-9]+/g, " ")}`.includes(` ${w}`));
-  hits.sort((a, b) => starts(b) - starts(a));       // "Leith" before "Inverleith"; otherwise newest first
+  hits.sort((a, b) => b.well - a.well);             // "Bus" before "Business"; otherwise newest first
   const list = el("ol", { className: "hits" }), more = el("button", { className: "more", onclick: () => draw() }, "Show more results");
   let shown = 0;
   const draw = () => {
@@ -272,7 +283,8 @@ function results(index, q, areas) {
     more.hidden = shown >= hits.length;
   };
   draw();
-  const called = words.length ? [...new Set(index.meetings.map((m) => m.title))].filter((t) => t !== "Full Council" && words.every((w) => plain(t).split(/[^a-z0-9]+/).some((n) => n.startsWith(w)))).sort((a, b) => a.localeCompare(b)) : [];
+  const called = asked.length ? [...new Set(index.meetings.map((m) => m.title))].filter((t) => t !== "Full Council" && asked.every((w) => fits(w, t))).sort((a, b) => a.localeCompare(b)) : [];
+  if (asked.length && !people.length && !hits.length && !called.length && !areas.length) people = index.people.filter((p) => asked.every((w) => begins(w, p.name) || words(p.name).slice(1).some((n) => w.length > 4 && w[0] === n[0] && slip(w, n))));   // a small slip in a surname
   return [el("h1", {}, `Results for “${q}”`),
     ...areas,
     called.length ? el("ul", { className: "rows" }, called.map((t) => el("li", {}, el("a", { href: committeePage(t) }, el("strong", {}, t))))) : null,
@@ -303,16 +315,10 @@ const committeePage = (name) => `${root}committees/${wardSlug(name).replace(/^-|
 /** Finds wards by the name of a neighbourhood, or by their own: [{ ward, names, near }], best first. whole: only a name typed in full. Forgives a slip when nothing matches */
 async function finder() {
   const [{ wards }, { places }] = await Promise.all([get("wards.json"), get("places.json")]);
-  const split = (t) => plain(t).split(/[^a-z0-9]+/).filter(Boolean), bare = (t) => split(t).join(" ").replace(/^the /, "");
-  const all = [...wards.map(([name], i) => ({ name, i, near: [], ward: true })), ...places.map(([name, i, ...near]) => ({ name, i, near }))].map((x) => ({ ...x, own: split(x.name) }));
-  const slip = (a, b) => {                          // one letter wrong, missing, extra or swapped
-    let n = 0;
-    while (n < a.length && a[n] === b[n]) n++;
-    const [x, y] = [a.slice(n), b.slice(n)];
-    return x.slice(1) === y.slice(1) || x.slice(1) === y || x === y.slice(1) || (x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2));
-  };
+  const bare = (t) => words(t).join(" ").replace(/^the /, "");
+  const all = [...wards.map(([name], i) => ({ name, i, near: [], ward: true })), ...places.map(([name, i, ...near]) => ({ name, i, near }))].map((x) => ({ ...x, own: words(x.name) }));
   return (text, whole) => {
-    const q = split(text), full = bare(text);
+    const q = words(text), full = bare(text);
     if (full.length < 2) return [];
     const same = (x) => bare(x.name) === full || (x.ward && x.name.split(" / ").some((part) => bare(part) === full));
     const begins = (x) => q.every((w) => x.own.some((o) => o.startsWith(w)));
@@ -444,19 +450,28 @@ async function councillor() {
   if (!spoke.length) main.append(el("p", {}, "No speeches in the meetings on this site yet."));
   else {
     const names = [...new Set(spoke.map((x) => x.m.title))].sort((a, b) => a.localeCompare(b)), box = el("div"); more = el("button", { className: "more", onclick: () => draw() }, "Show more meetings");
-    let shown = 0, chosen = spoke;
+    let shown = 0, chosen = spoke, asked = [];
     const row = (m, [text, t, d]) => el("li", {}, el("a", { href: at(m, t) }, el("span", {}, subject(text)), el("span", { className: "quiet" }, lasts(d))));
-    const section = ({ m, rows }, i) => {             // the latest is open, with their five longest speeches
+    const whole = (m) => el("p", {}, el("a", { href: `${root}meetings/${m.path}/` }, "Watch the whole meeting"));
+    const section = ({ m, rows }, i) => {             // the latest is open, with their five longest speeches. In a search, every meeting is, with all that matches
+      if (asked.length) return el("details", { className: "spoke fold", open: true }, el("summary", {}, el("h3", {}, m.title, el("span", { className: "quiet" }, day(m.when)))), el("ul", {}, rows.map((r) => row(m, r))), whole(m));
       const usual = ([t]) => routine.test(numbered(t)[1]) || /^including any notices/i.test(numbered(t)[1]);
       const top = [...rows].sort((a, b) => usual(a) - usual(b) || b[2] - a[2]).slice(0, 5), rest = rows.filter((r) => !top.includes(r));
       return el("details", { className: "spoke fold", open: !shown && !i }, el("summary", {}, el("h3", {}, m.title, el("span", { className: "quiet" }, day(m.when)))),
         el("ul", {}, rows.filter((r) => top.includes(r)).map((r) => row(m, r))),
         rest.length ? el("details", { className: "extra" }, el("summary", {}, "Shorter speeches and routine business"), el("ul", {}, rest.map((r) => row(m, r)))) : null,
-        el("p", {}, el("a", { href: `${root}meetings/${m.path}/` }, "Watch the whole meeting")));
+        whole(m));
     };
     const draw = () => { box.append(...chosen.slice(shown, shown + 5).map(section)); shown += 5; more.hidden = shown >= chosen.length; };
-    const pick = committees(names, () => { chosen = pick.value ? spoke.filter((x) => x.m.title === pick.value) : spoke; shown = 0; box.replaceChildren(); draw(); }, (c) => post?.chairs.find(([, x]) => x === c)?.[0]);
-    main.append(el("div", { className: "bar speeches" }, el("h2", {}, `What ${p.name} said in council`), names.length > 1 ? pick : null), box);
+    const filter = () => {
+      asked = words(seek.value);
+      chosen = spoke.filter((x) => !pick.value || x.m.title === pick.value);
+      if (asked.length) chosen = chosen.map(({ m, rows }) => ({ m, rows: rows.filter(([text]) => asked.every((w) => fitsItem(w, text))) })).filter((x) => x.rows.length);
+      shown = 0; box.replaceChildren(chosen.length ? "" : el("p", {}, `Nothing matches “${seek.value.trim()}”.`)); draw();
+    };
+    const seek = el("input", { type: "search", ariaLabel: "Search what they spoke on", placeholder: "Search topics", autocomplete: "off", oninput: filter });
+    const pick = committees(names, filter, (c) => post?.chairs.find(([, x]) => x === c)?.[0]);
+    main.append(el("div", { className: "bar speeches" }, el("h2", {}, `What ${p.name} said in council`), el("div", { className: "picks" }, seek, names.length > 1 ? pick : null)), el("div", { className: "found", ariaLive: "polite" }, box));
     draw();
   }
   main.append(ending(more, index));
@@ -510,7 +525,7 @@ const icon = (d) => {
   return svg;
 };
 const OPTION = /Mac/.test(navigator.platform) ? "Option" : "Alt";
-const ICONS = { back: "M4 3h3v14H4zM17 3v14L7.500 10z", next: "M13 3h3v14h-3zM3 3v14l9.500-7z", play: "M5 3v14l12-7z", pause: "M5 3h4v14H5zM11 3h4v14h-4z", sound: "M3 7v6h3l5 4V3L6 7zM13 6.500v1.700a2 2 0 0 1 0 3.600v1.700a3.700 3.700 0 0 0 0-7z",
+const ICONS = { search: "M8.500 2a6.500 6.500 0 1 0 3.900 11.700l4.200 4.200 1.400-1.400-4.200-4.200A6.500 6.500 0 0 0 8.500 2zm0 2a4.500 4.500 0 1 1 0 9 4.500 4.500 0 0 1 0-9z", back: "M4 3h3v14H4zM17 3v14L7.500 10z", next: "M13 3h3v14h-3zM3 3v14l9.500-7z", play: "M5 3v14l12-7z", pause: "M5 3h4v14H5zM11 3h4v14h-4z", sound: "M3 7v6h3l5 4V3L6 7zM13 6.500v1.700a2 2 0 0 1 0 3.600v1.700a3.700 3.700 0 0 0 0-7z",
   muted: "M3 7v6h3l5 4V3L6 7zM13 8l1-1 1.500 1.500L17 7l1 1-1.500 1.500L18 11l-1 1-1.500-1.500L14 12l-1-1 1.500-1.500z", full: "M3 3h5v2H5v3H3zM12 3h5v5h-2V5h-3zM3 12h2v3h3v2H3zM15 12h2v5h-5v-2h3z" };
 
 /** The video with its own bar: play, a scrubber, the time, speed, sound and full screen. where() is the place in the
@@ -633,7 +648,7 @@ function orderItem(m, it, end, go, alone) {
     if (roll) {                                     // a roll call is one row, not a row for each name
       if (i !== roll[0]) return "";
       const [, t, more] = it.sp[roll[1] - 1], b = el("button", { onclick: () => go(s, true) }, el("span", { className: "time" }, clock(shorter(it, s) - it.sp[0][1])), " ",
-        el("strong", {}, "Vote"), " ", el("span", { className: "quiet" }, "Roll call"), " ", el("span", { className: "quiet long" }, lasts(t + more - s)));
+        el("strong", {}, "Vote"), " ", it.sp.slice(...roll).some(([p]) => m.who[p]) ? el("span", { className: "quiet" }, "Roll call") : "", " ", el("span", { className: "quiet long" }, lasts(t + more - s)));
       const row = el("li", {}, b);
       rows.push({ s, e: t + more, node: b, li, box, row, it });
       return row;
@@ -909,11 +924,12 @@ async function meeting() {
   });
   screen.name(one ? one.sp.filter((_, i) => (rollOf(one, i)?.[0] ?? i) === i).map((x) => [on(x[1]), rollOf(one, one.sp.indexOf(x)) ? "Vote" : m.people[x[0]][0]]) : m.items.filter((it) => it.sp.length).map((it) => [it.s, parts(it.text).title]).sort((a, b) => a[0] - b[0]));
 
-  const rows = [], groups = [], kept = new Set();
+  const rows = [], groups = [], kept = new Set(), listed = [];
   let owed = null;                                  // on a phone, the item to open once they come back to the current speech
   const order = el("ol", { className: "order" }, m.items.map((it, i) => {
     const made = orderItem(m, it, m.items[i + 1]?.s ?? to, go, Boolean(one));
     rows.push(...made.rows);
+    listed.push({ ...made, it });
     if (made.box) {
       groups.push(made.box);
       const name = made.box.firstChild, by = name.querySelector(".by");
@@ -937,6 +953,35 @@ async function meeting() {
     if (head) heads.splice(heads.indexOf(head), 1)[0].after(el("p", { className: "result" }, marked(said)));
   }
 
+  let seeking = false;                              // while they search, the list stays as filtered and only the lit row follows the video
+  const none = el("li", { className: "none", hidden: true }), seek = el("input", { type: "search", ariaLabel: "Search this meeting by topic or councillor", placeholder: "Topic or councillor", autocomplete: "off", spellcheck: false, oninput: () => {
+    const asked = words(seek.value), was = seeking;
+    seeking = asked.length > 0;
+    let any = false;
+    for (const { li, box, rows, it } of listed) {     // an item with every word in its title or its speakers' names; a name shows only what they said
+      const by = (r, w) => r.p !== undefined && m.who[r.p] && words(m.people[r.p][0]).some((n) => n.startsWith(w)), titled = asked.map((w) => fitsItem(w, it.text));
+      const theirs = rows.filter((r) => !r.row?.hidden && asked.some((w, i) => !titled[i] && by(r, w)));
+      const hit = asked.every((w, i) => titled[i] || theirs.some((r) => by(r, w)));
+      li.classList.toggle("off", !hit);
+      rows.forEach((r) => r.row?.classList.toggle("off", hit && theirs.length > 0 && !theirs.includes(r)));
+      li.classList.toggle("part", hit && theirs.length > 0);
+      if (box) box.open = seeking ? theirs.length > 0 : box === lit?.box || kept.has(box);
+      any ||= hit;
+    }
+    none.hidden = any;
+    none.textContent = `Nothing in this meeting matches “${seek.value.trim()}”.`;
+    order.classList.toggle("seeking", seeking);
+    back.hidden = true;
+    if (seeking) { if (phone.matches) { moving = Date.now() + 100; scrollTo({ top: scrollY + seek.parentElement.getBoundingClientRect().top - stage.offsetHeight, behavior: "instant" }); } else order.scrollTo({ top: 0 }); }
+    else if (was && lit) { away = false; scrollIn(spot(), true); }
+  } });
+  // a link until it's pressed, so it isn't a second search box beside the site's own
+  const ask = el("button", { type: "button", onclick: () => { ask.parentElement.classList.add("open"); seek.focus({ preventScroll: true }); } }, "Search this meeting");
+  const shutSeek = () => { seek.value = ""; seek.dispatchEvent(new Event("input")); ask.parentElement.classList.remove("open"); };
+  seek.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); shutSeek(); ask.focus({ preventScroll: true }); } });
+  seek.addEventListener("blur", (e) => { if (!seek.value && e.relatedTarget?.parentElement !== ask.parentElement) shutSeek(); });
+  if (!one) order.prepend(el("li", { className: "seek" }, icon(ICONS.search), ask, seek, el("button", { type: "button", className: "clear", onclick: () => { shutSeek(); ask.focus({ preventScroll: true }); } }, "Clear")), none);
+
   let lit = null;
   const follow = () => {
     const t = (heading ?? (video.currentTime || from)) + 0.5;
@@ -944,7 +989,8 @@ async function meeting() {
     if (!row || row === lit) return;
     lit?.node.removeAttribute("aria-current");
     if (lit?.li !== row.li) { order.querySelector(".on")?.classList.remove("on"); row.li.classList.add("on"); }
-    if (phone.matches) {
+    if (seeking) { /* nothing folds or opens */ }
+    else if (phone.matches) {
       if (lit?.li !== row.li) { if (away && heading === null) owed = row.box || null; else unfold(row); }
       else if (heading !== null) unfold(row);
     } else if (row.box && lit?.box !== row.box) {
@@ -957,6 +1003,7 @@ async function meeting() {
     const first = !lit;
     lit = row;
     if (heading !== null) away = false;
+    if (seeking) return;
     if (one && first && row.s === from && phone.matches) return;   // a debate opens at the top, with its name in view
     if (phone.matches ? !away && (heading !== null || Date.now() - browsed > 1500) : heading !== null || Date.now() - browsed > 8000) scrollIn(spot(), first);
     else if (phone.matches) look();
@@ -982,7 +1029,7 @@ async function meeting() {
   let reading = null;                               // what's on screen while they are away from the current speech
   const spot = () => lit.row?.checkVisibility() ? lit.row : lit.li;
   const look = () => {
-    if (!phone.matches || !lit) { back.hidden = true; return; }
+    if (!phone.matches || !lit || seeking) { back.hidden = true; return; }
     if (Date.now() < moving) return;
     const node = spot(), r = node.getBoundingClientRect(), up = r.bottom < under(node) + 8;
     away = Boolean(owed) || gone(node);
@@ -1034,7 +1081,7 @@ async function meeting() {
   const arrange = () => {                           // under the video on a phone, who is speaking and Share stay in view
     if (!phone.matches) document.querySelector(".panel")?.close();
     if (phone.matches || side.matches) strip.append(speaker, sharing); else { speaker.remove(); bar.append(sharing); }   // elsewhere the list shows who it is, with their picture
-    if (lit) scrollIn(away && reading || spot(), true);
+    if (lit && !seeking) scrollIn(away && reading || spot(), true);
   };
   main.append(el("div", { className: m.items.length ? "watch" : "watch alone" }, stage,
     el("div", { className: "about" }, bar, now, one ? el("div", { className: "after" }, decision(one.decided, true, m.when, m.council)) : ""),   // on a phone, above the list
