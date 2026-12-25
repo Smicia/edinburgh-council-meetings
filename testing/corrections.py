@@ -225,7 +225,7 @@ class Sites(unittest.TestCase):
         self.assertEqual(self.fixes.wrong(), [])
         self.assertFalse((site / "corrections.json").exists())
         index = json.loads((site / "index.json").read_text())
-        titles = [t for m in index["meetings"] for t, _, _ in m["items"]]
+        titles = [t for m in index["meetings"] for t, *_ in m["items"]]
         self.assertIn("Summerhall’s future", titles)
         self.assertNotIn(SUMMER, titles)
         self.assertIn("North Edinburgh Childcare", titles)
