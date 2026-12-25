@@ -62,7 +62,20 @@ def fixes(fresh=False):
             people = {person_key(n): (re.sub(r"^(?:Cllr|Councillor)\.? ", "", n), r) for f in (DATA / "meetings").glob("*.json") for n, r in load(f, {})["people"] if is_member(n) and not elsewhere(r)}
             people |= {k: (p["name"], p["party"]) for k, p in councillors_now().items()}
             c.known, c.parties = {k: n for k, (n, _) in people.items()}, {k: r for k, (_, r) in people.items()}
+        c.renamed = load(DATA / "renamed.json", {})
+        c.known |= {person_key(old): new for old, new in c.renamed.items()}
     return fixes.kept
+
+
+def renames(before, now):
+    """{old name: new name} of every councillor the Council has renamed, kept for good so their earlier speeches and old address still lead to them. The Council's own number says it is the same person."""
+    out, ids = load(DATA / "renamed.json", {}), {p["id"]: p["name"] for p in before.values() if p["id"]}
+    for p in now.values():
+        old, new = ids.get(p["id"], p["name"]), p["name"]
+        if person_key(old) != person_key(new):
+            out = {k: new if v == old else v for k, v in {**out, old: new}.items() if person_key(k) != person_key(new)}
+            print("renamed:", old, "is now", new)
+    return out
 
 
 def councillors_now():
@@ -235,6 +248,8 @@ def portraits(roster):
 def update(limit):
     try:
         roster = councillors()
+        if renamed := renames(load(DATA / "councillors.json", {}), roster):   # before the old names are overwritten
+            write(DATA / "renamed.json", renamed)
         write(DATA / "councillors.json", roster)
         portraits(roster)
     except Exception as e:
@@ -786,10 +801,12 @@ def forward(old, new):
 
 
 def forwards(paths, surnames):
-    """Old links keep working when a correction changes a councillor's name or the title of a debate with its own page. Kept for as long as the correction is in the file."""
+    """Old links keep working when the Council renames a councillor, or a correction changes one's name or the title of a debate with its own page. Kept for as long as the correction is in the file."""
     for c in fixes().of("councillor"):
         if "name" in c["now"]:
             forward(f"councillors/{slug(person_key(c['was']['name']))}", f"councillors/{slug(person_key(c['now']['name']))}")
+    for old, new in fixes().renamed.items():
+        forward(f"councillors/{slug(person_key(old))}", f"councillors/{slug(person_key(new))}")
     for c in fixes().of("item"):
         if "title" in c and c["meeting"] in paths:
             meeting, end = f"meetings/{paths[c['meeting']]}", lambda t: slug(brief(subject(full_names(t, surnames))).lower())
@@ -868,6 +885,8 @@ def pages(address):
         first, _, rest = name.partition(" ")
         for last in {rest.lower().replace("’", "'"), name.split()[-1].lower().replace("’", "'")} if rest else ():
             surnames.setdefault(last, set()).add(name)
+    for old, new in fixes().renamed.items():
+        surnames.setdefault(old.split()[-1].lower().replace("’", "'"), set()).add(new)
     surnames = {k: v.pop() for k, v in surnames.items() if len(v) == 1} | fixes().surnames()
     for m in meetings:
         full = m["title"] == "City of Edinburgh Council"

@@ -28,6 +28,25 @@ def names(m, text):
     return [(m["people"][p][0], s, d) for it in m["items"] if it["text"] == text for p, s, d in it["sp"]]
 
 
+class Renames(unittest.TestCase):
+    def test_noticed_by_number_and_followed(self):
+        before = {"ann old": {"id": "1", "name": "Ann Old"}, "bo same": {"id": "2", "name": "Bo Same"}}
+        now = {"ann new": {"id": "1", "name": "Ann New"}, "bo same": {"id": "2", "name": "Bo Same"}, "cy next": {"id": "3", "name": "Cy Next"}}
+        self.assertEqual(build.renames(before, now), {"Ann Old": "Ann New"})
+        self.assertEqual(build.renames(now, now), {})
+        with mock.patch.object(build, "load", lambda p, d: {"Ann First": "Ann Old"}):
+            self.assertEqual(build.renames(before, now), {"Ann First": "Ann New", "Ann Old": "Ann New"})
+
+    def test_earlier_speeches_go_to_the_new_name(self):
+        f = use({"id": "a", "kind": "speech", "meeting": DEC, "at": 9714, "was": "Cllr Tim Pogson", "end": 9790})
+        f.renamed, f.read = {"Tim Pogson": "Tim Newname"}, None
+        f.known["tim pogson"] = "Tim Newname"
+        m, _ = f.meeting(raw(DEC), [])
+        self.assertIn(("Cllr Tim Newname", 9714, 76), names(m, SUMMER))
+        self.assertNotIn("Cllr Tim Pogson", [n for n, _ in m["people"]])
+        self.assertEqual(f.state["a"], "fits")      # a correction made under the old name still holds
+
+
 class Speeches(unittest.TestCase):
     fix = {"id": "a", "kind": "speech", "meeting": DEC, "at": 9714, "was": "Cllr Tim Pogson"}
 

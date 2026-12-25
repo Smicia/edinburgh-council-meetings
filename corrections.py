@@ -60,12 +60,12 @@ def number(url):
 
 
 class Corrections:
-    """key: turns a name into the form the site compares names by. known: {key: name} of every councillor, past or present, and parties: {key: party}. Both are filled in once the councillors are read."""
+    """key: turns a name into the form the site compares names by. known: {key: name} of every councillor, past or present, and parties: {key: party}. Both are filled in once the councillors are read, as is renamed: {old name: new name} of those the Council has renamed."""
 
     def __init__(self, rows, key, place):
         if wrong := faults(rows):
             raise ValueError("static/corrections.json: " + "; ".join(wrong))
-        self.rows, self.key, self.place, self.known, self.parties, self.state, self.read = rows, key, place, {}, {}, {}, None
+        self.rows, self.key, self.place, self.known, self.parties, self.renamed, self.state, self.read = rows, key, place, {}, {}, {}, {}, None
 
     def of(self, kind, **where):
         return [c for c in self.rows if c["kind"] == kind and all(c.get(k) == v for k, v in where.items())]
@@ -115,6 +115,7 @@ class Corrections:
             else:
                 self.says(c, "agrees")               # until it is found somewhere
                 out.append((c["was"], self.known[self.key(c["now"])], c))
+        out += [(old, new, None) for old, new in self.renamed.items()]
         self.read = out
         return out
 
@@ -206,7 +207,7 @@ class Corrections:
         if not exact:
             return self.says(c, "missing")
         it, sp = exact[0]
-        said, same = m["people"][sp[0]][0], lambda a, b: self.key(a) == self.key(b)
+        said, same = m["people"][sp[0]][0], lambda a, b: self.key(self.known.get(self.key(a), a)) == self.key(self.known.get(self.key(b), b))
         if "now" in c and same(said, c["now"]) and not {"start", "end"} & set(c):
             return self.says(c, "agrees")
         if not same(said, c["was"]):
