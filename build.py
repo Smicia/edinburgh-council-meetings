@@ -11,8 +11,9 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-import minutes
+import corrections, minutes
 
 HERE = Path(__file__).parent
 DATA, STATIC, SITE = HERE / "data", HERE / "static", HERE / "site"
@@ -22,6 +23,7 @@ OPEN_END = 9_000_000_000            # the webcast's "until the end" placeholder,
 SINCE = "2026-01-01"                # the site starts here; the pages say so too
 MERGE_MS = 3000                     # one speech is often split by a caption; join gaps this small
 NAME = "Edinburgh Council Meetings"
+COUNCIL = {"@type": "GovernmentOrganization", "name": "City of Edinburgh Council", "url": "https://www.edinburgh.gov.uk/"}
 
 
 def fetch(url, limit=8_000_000):
@@ -48,6 +50,33 @@ def write(path, value):
 
 def load(path, default):
     return json.loads(path.read_text("utf-8")) if path.exists() else default
+
+
+# ---- what the site shows: data/ with static/corrections.json applied. Everything that writes a page or a picture reads through these ----
+
+def fixes(fresh=False):
+    """The corrections, read once. fresh: again, after new meetings have been read."""
+    if fresh or not hasattr(fixes, "kept"):
+        c = fixes.kept = corrections.Corrections(load(STATIC / "corrections.json", []), person_key, minutes.place)
+        if c.rows:
+            people = {person_key(n): (re.sub(r"^(?:Cllr|Councillor)\.? ", "", n), r) for f in (DATA / "meetings").glob("*.json") for n, r in load(f, {})["people"] if is_member(n) and not elsewhere(r)}
+            people |= {k: (p["name"], p["party"]) for k, p in councillors_now().items()}
+            c.known, c.parties = {k: n for k, (n, _) in people.items()}, {k: r for k, (_, r) in people.items()}
+    return fixes.kept
+
+
+def councillors_now():
+    return fixes().roster(load(DATA / "councillors.json", {}))
+
+
+def corrected(m):
+    """(the meeting, {item: its minute}) for a saved meeting."""
+    return fixes().meeting(m, load(DATA / "minutes" / f"{m['id']}.json", {}).get("items") or [])
+
+
+def all_meetings():
+    """Every saved meeting, newest first, with its decisions."""
+    return [corrected(m) for m in sorted((load(p, {}) for p in (DATA / "meetings").glob("*.json")), key=lambda m: (m["when"], m["id"]), reverse=True)]
 
 
 # ---- reading ----
@@ -223,7 +252,7 @@ def update(limit):
                 write(path, full)
                 pic = DATA / "pictures" / f"{m['id']}.jpg"
                 if not pic.exists():
-                    picture(full, pic)
+                    picture(corrected(full)[0], pic)
             print(m["id"], m["when"], m["title"], "" if full else "(no video yet)", flush=True)
         except Exception as e:
             failed += 1
@@ -295,6 +324,16 @@ def update_posts(most=10):
     write(path, {"provost": provost, "posts": posts})
 
 
+def full_names(text, whole):
+    """The Council's "Councillor Burgess" or "Councillors Booth and Faccenda", with first names: whole is {surname: full name}. Unknown names stay as they are."""
+    if not whole:
+        return text
+    plain = lambda s: s.lower().replace("’", "'")
+    one = "|".join(sorted((re.escape(n).replace("'", "['’]") for n in whole), key=len, reverse=True))
+    run = re.compile(rf"\b(?:Councillor|Cllr)(s?)\.? ((?:{one})\b(?:(?:, | and |, and )(?:{one})\b)*)", re.I)
+    return run.sub(lambda m: f"Councillor{m[1]} " + re.sub(rf"\b(?:{one})\b", lambda n: whole[plain(n[0])], m[2], flags=re.I), text)
+
+
 def side(party):
     """The group a councillor sits with."""
     return "Independent" if "independent" in party.lower() else "Scottish Labour" if "labour" in party.lower() else party
@@ -302,9 +341,26 @@ def side(party):
 
 def leaders():
     """static/leaders.json, kept by hand as parties choose their own leaders. Leaves out anyone who has left the council or that party."""
-    named, roster = load(STATIC / "leaders.json", {}), load(DATA / "councillors.json", {})
+    named, roster = load(STATIC / "leaders.json", {}), councillors_now()
     good = [person_key(n) for g, names in named["groups"].items() for n in names if side(roster.get(person_key(n), {}).get("party", "")) == g]
     return person_key(named["leader"]) if person_key(named["leader"]) in roster else "", good
+
+
+def officers():
+    """(Lord Provost, Depute Leader). The Lord Provost comes from the Council's page unless static/leaders.json says otherwise:
+    {"was": who the page named, "now": who it is}, which stops once the page names someone new. The Depute Leader is only named by hand."""
+    named, roster, auto = load(STATIC / "leaders.json", {}), councillors_now(), load(DATA / "posts.json", {}).get("provost", "")
+    other, depute = named.get("provost"), person_key(named.get("depute", ""))
+    provost = person_key(other["now"]) if other and person_key(other["was"]) == auto and person_key(other["now"]) in roster else auto
+    return provost, depute if depute in roster else ""
+
+
+def check_corrections():
+    """Says which corrections no longer fit what the Council has published, by id only: this is read in a public log."""
+    all_meetings()
+    latest = latest_full_council()
+    chosen_debates(latest)
+    return fixes().wrong()
 
 
 def check_leaders():
@@ -314,6 +370,11 @@ def check_leaders():
     wrong += [f"{n} has left the council or the {g} group" for g, names in named["groups"].items() for n in names if person_key(n) not in good]
     if posts and ["Convener", "Policy and Sustainability Committee"] not in posts.get(leader, {}).get("chairs", []):
         wrong.append(f"{named['leader']} no longer chairs Policy and Sustainability, as the Council Leader does")
+    provost, depute = officers()
+    if named.get("provost") and provost != person_key(named["provost"]["now"]):
+        wrong.append("the Council’s page now names someone else as Lord Provost, or the councillor named here has left")
+    if named.get("depute") and not depute:
+        wrong.append(f"{named['depute']} has left the council")
     papers = [int(u.rsplit("=", 1)[1]) for f in (DATA / "meetings").glob("*.json") for it in load(f, {})["items"]
               if re.search(r"review of appointments to committees", it["text"], re.I) for t, u in it["papers"] if "Appendices" in t and re.search(r"=\d+$", u)]
     if max(papers, default=0) > named["compared"]["appointments"]:
@@ -324,9 +385,10 @@ def check_leaders():
             wrong.append(f"new list of payments to councillors: {PAYMENTS}")
     except Exception as e:
         print("payments not checked:", e, file=sys.stderr)
-    if wrong:
-        sys.exit("Check static/leaders.json:\n  " + "\n  ".join(wrong))
-    print("Leaders are up to date with the Council's lists.")
+    ids = check_corrections()
+    if wrong or ids:
+        sys.exit("\n".join((["Check static/leaders.json:\n  " + "\n  ".join(wrong)] if wrong else []) + (["Check these corrections: " + ", ".join(ids)] if ids else [])))
+    print("Leaders are up to date with the Council's lists, and every correction still fits.")
 
 
 PLAN = re.compile(r"\b\d{2}/\d{5}/[A-Z]+\b")
@@ -387,12 +449,24 @@ ROUTINE = re.compile(r"order of business|declarations? of interests?|deputations
 
 def subject(text):
     """An item's subject, without its number, who moved it or which committee sent it. The same rule as parts() in app.js."""
-    title = re.sub(r"^(?:\d+\s*[a-z]{1,2}\)\s*|\d+(?:\.\d+)*\.?\s+)", "", text, flags=re.I)
+    title = re.sub(r"^(?:\d+\s*(?:[a-z]{1,2}|[^\w\s(])\)\s*|\d+(?:\.\d+)*\.?\s+)", "", text, flags=re.I)
     if m := re.match(r"(?:(?:emergency )?motion )?by (?:the )?(?:councillor|cllr|lord provost).*?(?:\s+[-–—]\s*|\s*[–—]\s*|-\s+)(.+)$", title, re.I):
         title = m[1]
     if (m := re.match(r"(.*?)\s*[-–—]\s*(?:referral from|response to (?:a )?motions?|motion by|report by|application (?:no|for)\b)\b.*$", title, re.I)) and m[1].strip():
         title = m[1].strip()
     return "Questions to the Council Leader" if re.match(r"leader.?s report", title, re.I) else title
+
+
+# plainer names for the Council's standing items, the same as in app.js
+HEADINGS = {"minutes?": "Minutes of earlier meetings", "order of business": "Running order", 
+            "business bulletin": "News and updates", "rolling actions(?: log)?": "Progress on earlier decisions", "(?:forward )?work programme": "Reports due at later meetings", "motions": "Councillors’ proposals",
+            "referral reports": "Reports from other committees", "including any notices of motion.*": "Urgent items", "resolution to consider in private": "What to discuss in private", "appointment of convener": "Choosing a chair"}
+
+
+def heading(text):
+    """What a page calls an item: subject() in plainer words. subject() itself still decides what is routine, and web addresses."""
+    title = subject(text)
+    return next((new for old, new in HEADINGS.items() if re.fullmatch(old + r"\.?", title.strip(), re.I)), title)
 
 
 def debates(m, roster):
@@ -423,15 +497,56 @@ def debates(m, roster):
 
 def latest_full_council():
     found = [m for p in (DATA / "meetings").glob("*.json") if (m := load(p, {})).get("title") == "City of Edinburgh Council" and any(it["sp"] for it in m["items"])]
-    return max(found, key=lambda m: m["when"], default=None)
+    return corrected(max(found, key=lambda m: m["when"]))[0] if found else None
+
+
+def chosen_debates(top):
+    """The front page's debates picked by hand, as [(meeting, item, lead speech, speeches, what was picked)], or None for the usual ones.
+    One that can't be found gives its place to the next of the usual ones."""
+    pick = fixes().front(top["id"], date.today().isoformat()) if top else None
+    if not pick:
+        return None
+    roster, out, used, taken = councillors_now(), [], set(), set()
+    for d in pick["debates"]:
+        raw = load(DATA / "meetings" / f"{d['meeting']}.json", None)
+        m = corrected(raw)[0] if raw else {"items": []}
+        items = joined(m["items"], anywhere=True)
+        i = next((i for i, it in enumerate(items) if it["text"] == d["item"]), None)
+        best = longest(m, items[i], roster) if i is not None else {}
+        asked = [person_key(n) for n in d.get("speakers", [])]
+        if not best or any(k not in best for k in asked):
+            fixes().says(pick, "missing")
+        if best:
+            rest = sorted(best, key=lambda k: -best[k][2])
+            lead = next((k for k in rest if k not in used), rest[0])
+            order = [k for k in asked if k in best] or [lead, *(k for k in rest if k != lead)]
+            used.add(order[0])
+            taken.add((m["id"], items[i]["text"]))
+            out.append((m, i, best[order[0]], [best[k] for k in order[:5]], d))
+    items = joined(top["items"], anywhere=True)
+    out += [(top, i, lead, best, {}) for i, lead, best in debates(top, roster) if (top["id"], items[i]["text"]) not in taken]
+    return out[:5]
+
+
+def longest(m, it, roster):
+    """{councillor: their longest speech on an item}, without whoever chairs."""
+    member = {i for i, (name, role) in enumerate(m["people"]) if person_key(name) in roster or (is_member(name) and not elsewhere(role))}
+    on = Counter(p for x in joined(m["items"], anywhere=True) for p in {p for p, _, _ in x["sp"]} & member)
+    chair, best = on.most_common(1)[0][0] if on else None, {}
+    for sp in it["sp"]:
+        key = person_key(m["people"][sp[0]][0])
+        if sp[0] in member and sp[0] != chair and sp[2] >= 10 and sp[2] > best.get(key, (0, 0, 0))[2]:
+            best[key] = sp
+    return best
 
 
 def front_pictures():
-    m = latest_full_council()
-    if not m or not shutil.which("ffmpeg"):
+    top = latest_full_council()
+    if not top or not shutil.which("ffmpeg"):
         return
+    usual = [(top, lead, n) for n, (_, lead, _) in enumerate(debates(top, councillors_now()))]
     keep = set()
-    for n, (_, lead, _) in enumerate(debates(m, load(DATA / "councillors.json", {}))):
+    for m, lead, n in [(m, lead, n) for n, (m, _, lead, _, _) in enumerate(chosen_debates(top) or [])] + usual:   # the usual ones stay ready for when a choice ends
         path = DATA / "front" / f"{m['id']}-{lead[1]}.jpg"
         keep.add(path.name)
         if not path.exists():
@@ -439,7 +554,7 @@ def front_pictures():
                 picture(m, path, lead, 640 if n else 1100)
             except Exception as e:
                 print("front picture failed:", e, file=sys.stderr)
-    for old in (DATA / "front").glob("*.jpg"):       # only the latest Full Council is on the front page
+    for old in (DATA / "front").glob("*.jpg"):       # only what the front page uses
         if old.name not in keep:
             old.unlink()
 
@@ -517,14 +632,13 @@ def cards(only=None):
         return
     size, _, wards = (load(STATIC / "wards.json", {})[k] for k in ("size", "credit", "wards"))
     area = lambda style, mine="": f'<svg class="map" viewBox="0 0 {size[0]} {size[1]}" style="{style}">' + "".join(f'<path d="{w[1]}" fill="{"#ffd35c" if slug(w[0].lower()) == mine else "#7d2a40"}"/>' for w in wards) + "</svg>"
-    roster, jobs = load(DATA / "councillors.json", {}), {}
+    roster, jobs = councillors_now(), {}
     jobs["home.jpg"] = lambda path: draw(area("height:590px;top:20px;right:-250px") + '<h1 data-size="88" data-tall="560" data-middle="315" style="font-size:88px;left:64px;width:700px">Watch what Edinburgh’s councillors said</h1>', path)
     for key, p in roster.items():
-        face = DATA / "portraits" / f"{slug(key)}.jpg"
+        face = DATA / "portraits" / f"{slug(p.get('file', key))}.jpg"
         if face.exists():
             jobs[f"{slug(key)}.jpg"] = lambda path, p=p, face=face: draw('<img class="face" src="face.jpg">' + area("left:470px;top:30px;width:690px;height:570px", slug(p["ward"].lower())), path, {"face.jpg": face})
-    for f in (DATA / "meetings").glob("*.json"):
-        m = load(f, {})
+    for m, _ in all_meetings():
         def meeting_card(path, m=m):                 # its name, not a topic: a link to any debate or speech shows this too
             said, day = topics(m, roster), datetime.fromisoformat(m["when"])
             name = "Full Council" if m["title"] == "City of Edinburgh Council" else m["title"]
@@ -549,21 +663,99 @@ def cards(only=None):
             old.unlink()
 
 
+def headed(title):
+    """A page's title for search results, which show about 60 letters: a long one gets a shorter ending."""
+    return f"{title} | {NAME}" if len(title) + len(NAME) <= 62 else title if "Edinburgh" in title else f"{title} | Edinburgh"
+
+
+def about_meeting(name, when, subjects):
+    """What search results say under a meeting: as many of its main subjects as fit in about 155 letters."""
+    start, out = f"Watch the {name} meeting of {when}", ""
+    for n in range(1, len(subjects) + 1):
+        longer = f"{start}, including {'; '.join(subjects[:n])}."
+        if len(longer) > 155:
+            break
+        out = longer
+    return out or f"{start}."
+
+
+def film(m, name, about, here, picture):
+    """The meeting's video as search engines read it, with a clip for each item councillors spoke on."""
+    items, clips = joined(m["items"]), {}
+    for it, after in zip(items, items[1:] + [{"s": m["secs"]}]):
+        if it["sp"] and after["s"] - it["s"] >= 30 and not ROUTINE.match(subject(it["text"])):
+            clips.setdefault(it["s"], {"@type": "Clip", "name": brief(subject(it["text"])), "startOffset": it["s"], "endOffset": after["s"], "url": f"{here}?t={it['s']}"})
+    return {"@type": "VideoObject", "name": name, "description": about, "url": here, **({"thumbnailUrl": picture} if picture else {}),
+            "uploadDate": datetime.fromisoformat(m["when"]).replace(tzinfo=ZoneInfo("Europe/London")).isoformat(), "duration": f"PT{m['secs']}S",
+            "contentUrl": re.sub(r"/chunklist\.m3u8$", "", (m["hd"] or m["sd"]).replace("vod-edge-01", "dl-edge-01")),    # the whole file, as in app.js
+            "publisher": COUNCIL, **({"hasPart": list(clips.values())} if clips else {})}
+
+
+def decided(d, surnames):
+    """A decision for the page: the minute's words and votes untouched, with whose proposal it says was approved, what was first proposed and each amendment to it."""
+    won, moved, name = minutes.outcome(d["text"]), d.get("moved") or [], lambda by: full_names(by, surnames)
+    first = moved[0] if moved else None
+    if won and first and won["what"] == "motion" and won["by"].split()[-1] != first["by"].split()[-1]:
+        first = {**first, "by": won["by"]} if len(moved) == 1 else first if first["name"] == "original" else None   # the Lord Provost moves some motions on others' behalf
+    if first and re.match(r"To approve the (?:adjusted )?motion\b", first["text"][0], re.I):
+        first = None                                 # says nothing of what the motion was
+    tidy = lambda p: {**p, "by": name(p["by"])}
+    return {**{k: d[k] for k in ("text", "votes", "url", "line") if k in d}, **({"won": {**won, "by": name(won["by"])}} if won else {}), **({"moved": [tidy(first), *map(tidy, moved[1:])]} if first else {})}
+
+
+def record(m, placed):
+    """Every decision the minutes give for this meeting, in the minutes' own words, with how each side voted."""
+    esc, out = lambda s: html.escape(str(s), quote=True), []
+    for it in joined(m["items"], anywhere=True):
+        if d := placed.get(it["text"]):
+            votes = ["".join(f"<p>{esc(r['side'])}: {r['n']}{esc(' (' + r['names'] + ')') if r['names'] else ''}</p>" for r in rows) for rows in d["votes"]]
+            out.append(f"<h3>{esc(heading(it['text']))}</h3>" + "".join(f"<p>{esc(t)}</p>" for t in d["text"]) + "".join(f"<p><b>Vote{f' {n}' if len(votes) > 1 else ''}</b></p>{v}" for n, v in enumerate(votes, 1))
+                       + (f'<p><a href="{esc(d["url"])}">The Council’s official minutes</a></p>' if d["url"] else ""))
+    return f'<details class="record fold"><summary><h2>All decisions{" and votes" if any(d["votes"] for d in placed.values()) else ""}</h2></summary>{"".join(out)}</details>' if out else ""
+
+
+def forward(old, new):
+    """A page at an old address that goes straight to the new one, at the same moment in the video. Does nothing if the old address is in use."""
+    if (SITE / old).exists() or not (SITE / new).exists():
+        return
+    to = "../" * len(Path(old).parts) + new + "/"
+    write(SITE / old / "index.html", f'<!DOCTYPE html><html lang="en-GB"><meta charset="utf-8"><meta name="robots" content="noindex"><title>{NAME}</title><link rel="canonical" href="{to}">'
+          f'<script>location.replace("{to}" + location.search + location.hash)</script><noscript><meta http-equiv="refresh" content="0; url={to}"></noscript><p><a href="{to}">This page has moved</a></p></html>\n')
+
+
+def forwards(paths, surnames):
+    """Old links keep working when a correction changes a councillor's name or the title of a debate with its own page. Kept for as long as the correction is in the file."""
+    for c in fixes().of("councillor"):
+        if "name" in c["now"]:
+            forward(f"councillors/{slug(person_key(c['was']['name']))}", f"councillors/{slug(person_key(c['now']['name']))}")
+    for c in fixes().of("item"):
+        if "title" in c and c["meeting"] in paths:
+            meeting, end = f"meetings/{paths[c['meeting']]}", lambda t: slug(brief(subject(full_names(t, surnames))).lower())
+            if end(c["was"]):
+                forward(f"{meeting}/{end(c['was'])}", f"{meeting}/{end(c['title'])}")
+
+
 def pages(address):
     esc = lambda s: html.escape(str(s), quote=True)
     if SITE.exists():
         shutil.rmtree(SITE)
-    shutil.copytree(STATIC, SITE, ignore=shutil.ignore_patterns("page.html", "leaders.json", ".DS_Store"))
+    shutil.copytree(STATIC, SITE, ignore=shutil.ignore_patterns("page.html", "leaders.json", "corrections.json", ".DS_Store"))
     shell = (STATIC / "page.html").read_text("utf-8")
 
     places = []                                      # every page's address, for the sitemap
 
-    def page(path, kind, title, about, root, image="", ident="", text="", share=None):
-        """share is the title and line under a shared link's picture; text is what search engines and people without JavaScript read; app.js replaces it with the full page."""
+    def page(path, kind, title, about, root, image="", ident="", text="", share=None, facts=(), trail=(), changed=""):
+        """share is the title and line under a shared link's picture; text is what search engines and people without JavaScript read; app.js replaces it with the full page.
+        facts and trail (the pages above this one) are the same things as structured data; changed is the day it last did."""
         place = "" if path == "." else f"{path}/"
-        extra = f'<meta property="og:image" content="{esc(address + image)}"><meta name="twitter:card" content="summary_large_image">' if address and image else ""
-        if address and kind != "missing":            # no canonical link or og:url: some apps would share those and lose a speech's ?t=
-            places.append(address + place)
+        extra = f'<meta property="og:image" content="{esc(address + image)}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image">' if address and image else ""
+        if address and kind != "missing":            # no og:url: some apps would share it and lose a speech's #t=. app.js takes the canonical link away once a time is chosen
+            places.append((address + place, changed))
+            extra = f'<link rel="canonical" href="{esc(address + place)}">' + extra
+            steps = [*trail, (title.split(" | ")[0], place)]
+            crumbs = [{"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": n, "name": name, "item": address + to} for n, (name, to) in enumerate(steps, 1)]}] if trail else []
+            if graph := [*facts, *crumbs]:
+                extra += '<script type="application/ld+json">' + json.dumps({"@context": "https://schema.org", "@graph": graph}, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c") + "</script>"
         out = shell
         for k, v in {"KIND": kind, "TITLE": title, "ABOUT": about, "ROOT": root, "ID": ident, "SHARE": (share or [title])[0], "LINE": share[1] if share else about}.items():
             out = out.replace("{{" + k + "}}", esc(v))
@@ -573,8 +765,11 @@ def pages(address):
     listed = lambda rows: "<ul>" + "".join(f"<li>{r}</li>" for r in rows) + "</ul>"
     date = lambda when: f"{(d := datetime.fromisoformat(when)).day} {d:%B %Y}"
 
-    roster, seen = load(DATA / "councillors.json", {}), {}
-    meetings = sorted((load(p, {}) for p in (DATA / "meetings").glob("*.json")), key=lambda m: (m["when"], m["id"]), reverse=True)
+    roster, seen = councillors_now(), {}
+    every = all_meetings()
+    meetings, minuted = [m for m, _ in every], {m["id"]: d for m, d in every}
+    saved_as = {slug(k): slug(p.get("file", k)) for k, p in roster.items()}      # a corrected name keeps its portrait
+    portrait = lambda s: DATA / "portraits" / f"{saved_as.get(s, s)}.jpg"
     index, order, planning = [], [], load(DATA / "planning.json", {})
     paths, ready = {}, []
     for m in sorted(meetings, key=lambda m: (m["when"], m["id"])):   # the date and committee; a clash adds the start time
@@ -583,6 +778,12 @@ def pages(address):
         for more in (m["when"][11:16].replace(":", ""), m["id"]):
             path = f"{path}-{more}" if path in paths.values() else path
         paths[m["id"]] = path
+    surnames = {}                                    # only those that one councillor has
+    for name in {p["name"] for p in roster.values()} | {re.sub(r"^(?:Cllr|Councillor)\.? ", "", n) for m in meetings for n, r in m["people"] if is_member(n) and not elsewhere(r) and person_key(n) not in roster}:
+        first, _, rest = name.partition(" ")
+        for last in {rest.lower().replace("’", "'"), name.split()[-1].lower().replace("’", "'")} if rest else ():
+            surnames.setdefault(last, set()).add(name)
+    surnames = {k: v.pop() for k, v in surnames.items() if len(v) == 1} | fixes().surnames()
     for m in meetings:
         full = m["title"] == "City of Edinburgh Council"
         m["title"] = "Full Council" if full else m["title"]   # what the pages call it; data/ keeps the Council's name
@@ -607,18 +808,20 @@ def pages(address):
                     if d > t[3]:
                         t[1], t[3] = s, d            # link to their longest speech on the item
                     t[2] += d
-            rows.append([it["text"], it["s"], [t[:3] for t in by.values() if t[2] >= 10]])
+            rows.append([full_names(it["text"], surnames), it["s"], [t[:3] for t in by.values() if t[2] >= 10]])
         index.append({"id": m["id"], "path": paths[m["id"]], "title": m["title"], "when": m["when"], "secs": m["secs"], "items": rows})
         pic = DATA / "pictures" / f"{m['id']}.jpg"
         has = pic.exists()
         index[-1]["pic"] = int(has)
         out = {**m, "pic": int(has), "who": [seen[order[w]]["slug"] if w >= 0 else "" for w in who]}
-        out["faces"] = sorted({w for w in out["who"] if w and (DATA / "portraits" / f"{w}.jpg").exists()})
-        found = load(DATA / "minutes" / f"{m['id']}.json", {}).get("items") or []
-        placed = minutes.place([it["text"] for it in m["items"]], found)
+        out["people"] = [[re.sub(r"^Cllr\.? ", "Councillor ", n), r] for n, r in m["people"]]
+        out["faces"] = sorted({w for w in out["who"] if w and portrait(w).exists()})
+        placed = minuted[m["id"]]
         plan = lambda text: next(([r, planning[r]] for r in PLAN.findall(text) if planning.get(r)), None)
-        out["items"] = [{**it, **({"plan": p} if (p := plan(it["text"])) else {}), **({"decided": {k: d[k] for k in ("text", "votes", "url")}} if (d := placed.get(it["text"])) else {})}
+        out["items"] = [{**it, **({"plan": p} if (p := plan(it["text"])) else {}), **({"decided": decided(d, surnames)} if (d := placed.get(it["text"])) else {})}
                         for it in joined(m["items"])]
+        for it in out["items"]:
+            it["text"] = full_names(it["text"], surnames)
         here = SITE / "meetings" / paths[m["id"]]
         write(here / "meeting.json", out)
         if has:
@@ -629,10 +832,13 @@ def pages(address):
                 lines += [f"#EXT-X-STREAM-INF:BANDWIDTH={rate}", url]
         write(here / "video.m3u8", "\n".join(lines) + "\n")
         day = datetime.fromisoformat(m["when"])
-        ready.append((m, f"{day:%A} {day.day} {day:%B %Y}", rows, has))
+        ready.append((m, f"{day:%A} {day.day} {day:%B %Y}", rows, has, placed))
     for f in (DATA / "portraits").glob("*.jpg"):
         (SITE / "faces").mkdir(exist_ok=True)
         shutil.copy(f, SITE / "faces" / f.name)
+    for new, old in saved_as.items():
+        if new != old and portrait(new).exists():
+            (SITE / "faces" / f"{old}.jpg").rename(SITE / "faces" / f"{new}.jpg")
     if (DATA / "cards").exists():
         shutil.copytree(DATA / "cards", SITE / "cards")
     card = lambda name: f"cards/{name}.jpg" if (SITE / "cards" / f"{name}.jpg").exists() else "cards/home.jpg" if (SITE / "cards" / "home.jpg").exists() else ""
@@ -642,55 +848,96 @@ def pages(address):
         p["photo"] = has_face(p["slug"])
     front, top = None, latest_full_council()
     if top:
+        picked, usual = chosen_debates(top), debates(top, roster)
         leads = []
-        shown = joined(top["items"], anywhere=True)
-        person = lambda p: order.index(person_key(top["people"][p][0]))
-        for i, (_, s, _), best in debates(top, roster):
-            still = DATA / "front" / f"{top['id']}-{s}.jpg"
+        for m, i, lead, best, asked in picked or [(top, i, lead, best, {}) for i, lead, best in usual]:
+            person = lambda p: order.index(person_key(m["people"][p][0]))
+            still = DATA / "front" / f"{m['id']}-{lead[1]}.jpg"
             if still.exists():
-                shutil.copy(still, SITE / "meetings" / paths[top["id"]] / f"{s}.jpg")
-            leads.append({"item": i, "start": min(t for _, t, _ in shown[i]["sp"]), "still": f"{s}.jpg" if still.exists() else "picture.jpg",
-                          "who": [[person(p), t, d] for p, t, d in best]})
-        front = {"id": top["id"], "leads": leads} if leads else None
+                shutil.copy(still, SITE / "meetings" / paths[m["id"]] / f"{lead[1]}.jpg")
+            leads.append({"item": i, "start": min(t for _, t, _ in joined(m["items"], anywhere=True)[i]["sp"]), "still": f"{lead[1]}.jpg" if still.exists() else "picture.jpg",
+                          "who": [[person(p), t, d] for p, t, d in best], **({"id": m["id"]} if m["id"] != top["id"] else {}), **{k: asked[k] for k in ("title", "line") if k in asked}})
+        front = {"id": top["id"], "leads": leads, **({"chosen": 1} if picked else {})} if leads else None
     write(SITE / "index.json", {"people": people, "meetings": index, "front": front, "since": SINCE})
     for k, p in roster.items():                      # current councillors get a page even before they've spoken
         if k not in seen:
             people.append({"slug": slug(k), **p, "photo": has_face(slug(k))})
     write(SITE / "councillors.json", [{**p, "now": int(person_key(p["name"]) in roster)} for p in people])
-    held, (leader, groups) = load(DATA / "posts.json", {}), leaders()
-    write(SITE / "posts.json", {"leader": slug(leader), "provost": slug(held.get("provost", "")), "groups": [slug(k) for k in groups],
-                                "posts": {slug(k): {"id": p.get("id", ""), **{x: held.get("posts", {}).get(k, {}).get(x, []) for x in ("chairs", "sits")}} for k, p in roster.items()}})
+    held, (leader, groups), (provost, depute) = load(DATA / "posts.json", {}), leaders(), officers()
+    write(SITE / "posts.json", {"leader": slug(leader), "provost": slug(provost), **({"depute": slug(depute)} if depute else {}), "groups": [slug(k) for k in groups],
+                                "posts": {slug(k): {"id": p.get("id", ""), **{x: held.get("posts", {}).get(p.get("file", k), {}).get(x, []) for x in ("chairs", "sits")}} for k, p in roster.items()}})
     spoke = {}                                       # each councillor's meetings, newest first
-    for m, when, rows, has in ready:
+    latest = {}                                      # when each councillor's page last changed
+    for m, when, rows, has, placed in ready:
         path, title = f"meetings/{paths[m['id']]}", f"{m['title']}, {date(m['when'])}"
         told = topics(m, roster)
         said = [(t, s, who) for t, s, who in rows if who and not ROUTINE.match(subject(t))]
         main = list(dict.fromkeys(subject(t) for t, _, _ in sorted(said, key=lambda r: -sum(d for _, _, d in r[2]))))[:3]
-        items = [link(f"?t={s}", subject(t)) + (": " + ", ".join(link(f"../../councillors/{people[p]['slug']}/", people[p]["name"]) for p, _, _ in who) if who else "") for t, s, who in rows]
+        items = [link(f"#t={s}", heading(t)) + (": " + ", ".join(link(f"../../councillors/{people[p]['slug']}/", people[p]["name"]) for p, _, _ in who) if who else "") for t, s, who in rows]
         for t, _, who in said:
             for p, s, _ in who:
-                spoke.setdefault(people[p]["slug"], {}).setdefault((path, title), []).append(link(f"../../{path}/?t={s}", subject(t)))
-        page(path, "meeting", f"{title} | {NAME}", f"Watch the {m['title']} meeting of {when}" + (f", including {'; '.join(textwrap.shorten(t, 70, placeholder='…') for t in main)}." if main else "."), "../../",
-             card(m["id"]), m["id"], f"<h1>{esc(m['title'])}</h1><p>{when}</p>" + (listed(items) if items else ""),
-             (("Edinburgh " if m["title"] == "Full Council" else "") + title, f"Debates include {' and '.join(t for t, _ in told[:2])}.".replace("….", "…") if told else f"Watch the meeting of {when}."))
+                latest.setdefault(people[p]["slug"], m["when"][:10])
+                spoke.setdefault(people[p]["slug"], {}).setdefault((path, title), []).append(link(f"../../{path}/#t={s}", heading(t)))
+        if m["title"] == "Full Council":             # EXAMPLE: main debates get a page of their own
+            whole, member = load(SITE / path / "meeting.json", {}), {i for i, w in enumerate(m["people"]) if person_key(w[0]) in roster or (is_member(w[0]) and not elsewhere(w[1]))}
+            found = []
+            for it in joined(whole["items"], anywhere=True):
+                topic, by = subject(it["text"]), Counter()
+                for p, _, d in it["sp"]:
+                    if p in member:
+                        by[p] += d
+                if ROUTINE.match(topic) or "council leader" in topic.lower() or sum(by.values()) < 600 or sum(d >= 10 for d in by.values()) < 3:
+                    continue
+                found.append((brief(topic), slug(brief(topic).lower()), it, [p for p, d in by.most_common() if d >= 10]))
+            own = {it["text"]: end for _, end, it, _ in found}
+            write(SITE / path / "meeting.json", {**whole, "items": [{**it, **({"page": own[it["text"]]} if it["text"] in own else {})} for it in whole["items"]]})
+            for name, end, it, spoken in found:
+                there = f"{path}/{end}"
+                dec = it.get("decided")
+                others = [{"name": n, "path": e, "count": len(w), "who": [{"slug": whole["who"][p], "name": re.sub(r"^(?:Cllr|Councillor)\.? ", "", m["people"][p][0])} for p in w[:4]]} for n, e, _, w in found if e != end]
+                write(SITE / there / "meeting.json", {**whole, "debate": name, "others": others, "items": [{**it, "end": max(s + d for _, s, d in it["sp"]), "length": sum(d for _, _, d in it["sp"])}]})
+                shutil.copy(SITE / path / "video.m3u8", SITE / there / "video.m3u8")
+                if has:
+                    shutil.copy(SITE / path / "picture.jpg", SITE / there / "picture.jpg")
+                who = listed(link(f"#t={max((sp for sp in it['sp'] if sp[0] == p), key=lambda sp: sp[2])[1]}", whole["people"][p][0]) + f", {esc(m['people'][p][1])}" for p in spoken)
+                votes = "".join("<h3>Vote</h3>" + listed(f"{esc(r['side'])}: {r['n']}" for r in v) for v in dec["votes"]) if dec else ""
+                page(there, "debate", f"{name}, Edinburgh Council, {date(m['when'])} | {NAME}", f"Watch Edinburgh councillors debate {name} at Full Council on {date(m['when'])}" + (", and see what was decided." if dec else "."), "../../../",
+                     card(m["id"]), m["id"], f"<h1>{esc(name)}</h1><p>{link('../', title)}</p>" + (f"<h2>What was decided</h2>{''.join(f'<p>{esc(t)}</p>' for t in dec['text'])}{votes}" if dec else "") + f"<h2>Who spoke</h2>{who}",
+                     (name, f"Edinburgh Full Council, {date(m['when'])}. {len(spoken)} councillors spoke."))
+        about, here = about_meeting(m["title"], date(m["when"]), [brief(t) for t in main]), f"{address}{path}/"
+        named = ("Edinburgh " if m["title"] == "Full Council" else "") + title
+        picture_at = here + "picture.jpg" if has else address + card(m["id"]) if card(m["id"]) else ""
+        read = load(DATA / "minutes" / f"{m['id']}.json", {}).get("asked", "") if placed else ""
+        page(path, "meeting", headed(title), about, "../../",
+             card(m["id"]), m["id"], f"<h1>{esc(m['title'])}</h1><p>{when}</p>" + (listed(items) if items else "") + record(m, placed),
+             (named, f"Debates include {' and '.join(t for t, _ in told[:2])}.".replace("….", "…") if told else f"Watch the meeting of {when}."),
+             [film(m, named, about, here, picture_at)] if address else (), [(NAME, "")], max(m["when"][:10], read))
     for p in people:
         part = ", ".join(x for x in (p.get("ward"), p.get("party")) if x)
         text = f"<h1>{esc(p['name'])}</h1><p>{esc(part)}</p>" + "".join(f"<h2>{link(f'../../{path}/', title)}</h2>{listed(said)}" for (path, title), said in list(spoke.get(p["slug"], {}).items())[:20])
-        page(f"councillors/{p['slug']}", "councillor", f"{p['name']}, Edinburgh councillor | {NAME}",
+        sitting, face = person_key(p["name"]) in roster, SITE / "faces" / f"{p['slug']}.jpg"
+        role = "Edinburgh councillor" if sitting else "former Edinburgh councillor"
+        person = {"@type": "Person", "name": p["name"], "url": f"{address}councillors/{p['slug']}/", **({"image": f"{address}faces/{p['slug']}.jpg"} if face.exists() else {}),
+                  **({"jobTitle": f"Councillor for {p['ward']}" if p.get("ward") else "Councillor", "worksFor": COUNCIL} if sitting else {}),
+                  **({"affiliation": {"@type": "Organization", "name": p["party"]}} if p.get("party") else {})}
+        page(f"councillors/{p['slug']}", "councillor", headed(f"{p['name']}, {role}"),
              f"Watch what {p['name']}{f' ({part})' if part else ''} has said at City of Edinburgh Council meetings.", "../../", card(p["slug"]), p["slug"], text,
-             (f"{p['name']}, {'' if person_key(p['name']) in roster else 'former '}Edinburgh councillor", f"{part}. Watch their speeches." if part else "Watch their speeches."))
+             (f"{p['name']}, {role}", f"{part}. Watch their speeches." if part else "Watch their speeches."),
+             [{"@type": "ProfilePage", "mainEntity": person}], [(NAME, ""), ("Councillors", "councillors/")], latest.get(p["slug"], ""))
     page(".", "home", NAME, "Watch City of Edinburgh Council meetings and find what councillors said, by topic, councillor or committee.", "./", card("home"),
-         share=(NAME, "Search any topic or councillor and go straight to the speech. An unofficial site."),
-         text=f"<h1>{NAME}</h1><p>Watch City of Edinburgh Council meetings and find what councillors said.</p>" + listed(link(f"meetings/{paths[m['id']]}/", f"{m['title']}, {date(m['when'])}") for m in meetings))
+         share=(NAME, "Search any topic or councillor and go straight to the speech."),
+         text=f"<h1>{NAME}</h1><p>Watch City of Edinburgh Council meetings and find what councillors said.</p>" + listed(link(f"meetings/{paths[m['id']]}/", f"{m['title']}, {date(m['when'])}") for m in meetings),
+         facts=[{"@type": "WebSite", "name": NAME, "url": address}], changed=meetings[0]["when"][:10] if meetings else "")
     page("councillors", "councillors", f"Councillors | {NAME}", "Edinburgh's councillors by ward and party, who runs the council, and what each has said at meetings.", "../", card("home"),
          share=("Edinburgh’s councillors", "Find your councillors by ward or party, and watch what each has said."),
-         text="<h1>Councillors</h1>" + listed(link(f"{p['slug']}/", p["name"]) + f", {esc(p.get('ward', ''))}, {esc(p.get('party', ''))}" for p in people if person_key(p["name"]) in roster))
+         text="<h1>Councillors</h1>" + listed(link(f"{p['slug']}/", p["name"]) + f", {esc(p.get('ward', ''))}, {esc(p.get('party', ''))}" for p in people if person_key(p["name"]) in roster), trail=[(NAME, "")])
     page("404", "missing", "Page not found", "This page isn't here", address or "/")
     (SITE / "404" / "index.html").rename(SITE / "404.html")
     (SITE / "404").rmdir()
+    forwards(paths, surnames)
     (SITE / ".nojekyll").touch()
     if places:
-        write(SITE / "sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + "".join(f"<url><loc>{esc(u)}</loc></url>\n" for u in places) + "</urlset>\n")
+        write(SITE / "sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + "".join(f"<url><loc>{esc(u)}</loc>{f'<lastmod>{when}</lastmod>' if when else ''}</url>\n" for u, when in places) + "</urlset>\n")
     print(f"{len(meetings)} meetings, {len(people)} councillors, index {(SITE / 'index.json').stat().st_size // 1024} KB")
 
 
@@ -705,6 +952,7 @@ if __name__ == "__main__":
     if a.new:
         update(a.new)
         update_minutes()
+        fixes(fresh=True)
         update_planning()
         update_posts()
         front_pictures()

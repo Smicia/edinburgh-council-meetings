@@ -9,7 +9,7 @@ on:
         default: "10"
   push:
     branches: [main]
-    paths: [static/**, build.py, minutes.py, .github/workflows/update.yml]
+    paths: [static/**, build.py, corrections.py, minutes.py, .github/workflows/update.yml]
 permissions:
   contents: write
   pages: write
@@ -50,6 +50,6 @@ jobs:
         with: { path: site }
       - id: deploy
         uses: actions/deploy-pages@v5
-      - name: Check the list of leaders     # last, so the site is already out; a failure sends an email
+      - name: Check the list of leaders, and the corrections     # last, so the site is already out; a failure sends an email
         if: github.event_name != 'push'
         run: python3 build.py --check-leaders

@@ -1,6 +1,7 @@
 "use strict";
 const { root, kind, id } = document.body.dataset;
 const main = document.getElementById("main");
+const record = main.querySelector(".record");         // what the meeting decided, shown again under the player
 main.querySelector(".text")?.remove();               // the plain version, for search engines
 const query = new URLSearchParams(location.search);
 
@@ -32,12 +33,14 @@ const lasts = (s) => {
   const m = Math.round(s / 60);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} hr${m % 60 ? ` ${m % 60} min` : ""}`;
 };
-const at = (meeting, s) => `${root}meetings/${meeting.path}/?t=${s}`;
+const at = (meeting, s) => `${root}meetings/${meeting.path}/#t=${s}`;    // after a #, so each meeting has one address for search engines
 const plain = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[’']/g, "");
 /** "7 b) Motion by…" → ["7.2", "Motion by…"], the way the Council's papers number it */
 const numbered = (text) => {
   const m = text.match(/^(\d+)\s*([a-z]{1,2})\)\s*(.+)$/i);
   if (m) return [`${m[1]}.${[...m[2].toLowerCase()].reduce((n, c) => n * 26 + c.charCodeAt(0) - 96, 0)}`, m[3]];
+  const w = text.match(/^(\d+)\s*([^\w\s(])\)\s*(.+)$/), after = w ? "{|}~\x7f€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8dŽ\x8f\x90‘’“”•–—˜™š›œ\x9džŸ".indexOf(w[2]) : -1;   // past z, the webcast letters its items with whatever character code comes next
+  if (w) return [after < 0 ? w[1] : `${w[1]}.${27 + after}`, w[3]];
   const n = text.match(/^(\d+(?:\.\d+)*)\.?\s+(.+)$/);
   return n ? [n[1], n[2]] : ["", text];
 };
@@ -50,33 +53,87 @@ const face = (p, cls = "face") => {
 
 // ---- the front page, meetings and search ----
 
+/** Plainer names for the Council's standing items, the same as in build.py */
+const HEADINGS = [["minutes?", "Minutes of earlier meetings"], ["order of business", "Running order"], 
+  ["business bulletin", "News and updates"], ["rolling actions(?: log)?", "Progress on earlier decisions"], ["(?:forward )?work programme", "Reports due at later meetings"], ["motions", "Councillors’ proposals"],
+  ["referral reports", "Reports from other committees"], ["including any notices of motion.*", "Urgent items"], ["resolution to consider in private", "What to discuss in private"], ["appointment of convener", "Choosing a chair"]]
+  .map(([old, name]) => [new RegExp(`^${old}\\.?$`, "i"), name]);
+/** Council words kept because people will meet them elsewhere, each with what it means. In a page they are the word and an "i", and only the "i" opens the meaning */
+const TERMS = {
+  deputation: ["Deputation", "People speaking to councillors for a group or organisation, about something on the agenda."],
+  declaration: ["Declaration of interests", "Councillors must say if money, work, family or another connection could be seen to influence them on an item. They then normally leave while it’s decided."],
+  amended: ["Amended", "Changed before it was approved. Councillors can suggest changes, called amendments."],
+  noted: ["Noted", "Councillors took in the information. They may also have asked for more, or passed it to another committee."],
+  replaced: ["Replaced", "Another councillor put forward their own proposal to take its place. Councillors approved that one, not the original."],
+};
+let meaning;
+const term = (word) => {
+  const [name, words] = TERMS[Object.keys(TERMS).find((k) => word.toLowerCase().startsWith(k))];
+  if (!meaning) {
+    meaning = el("div", { className: "meaning", popover: "auto" });
+    document.body.append(meaning);
+    addEventListener("scroll", () => meaning.hidePopover?.(), { passive: true, capture: true });
+  }
+  const b = el("button", { type: "button", className: "term", onclick: (e) => {
+    e.stopPropagation();                            // not a click on the row or box it sits in
+    meaning.replaceChildren(el("strong", {}, name), el("p", {}, words), el("button", { type: "button", ariaLabel: "Close", onclick: () => meaning.hidePopover() }, "×"));
+    requestAnimationFrame(() => {
+      const at = b.getBoundingClientRect(), w = meaning.offsetWidth, h = meaning.offsetHeight;
+      meaning.style.left = `${Math.max(8, Math.min(at.left, document.documentElement.clientWidth - w - 8))}px`;
+      meaning.style.top = `${at.bottom + 6 + h > innerHeight ? Math.max(8, at.top - h - 6) : at.bottom + 6}px`;
+    });
+  } }, el("span", { className: "i", ariaHidden: "true" }, "i"), el("span", { className: "unseen" }, `What “${name}” means`));
+  b.popoverTargetElement = meaning;
+  return [word.replace(/\S+$/, ""), el("span", { className: "last" }, word.match(/\S+$/)[0], b)];   // the "i" never starts a line on its own
+};
+/** A line of our own with its first term marked: pattern says which count there */
+const marked = (text, pattern = /\b(?:amended|replaced)\b/i) => {
+  const at = text.match(pattern);
+  return at ? [text.slice(0, at.index), ...term(at[0]), text.slice(at.index + at[0].length)].filter(Boolean) : [text];
+};
+const STANDING = /^(?:deputations?|declarations? of interests?)(?=\.?$)/i;
+
+/** "referral from the Planning Committee" → "Sent by the Planning Committee" */
+const origin = (s) => (s[0].toUpperCase() + s.slice(1)).replace(/councillor|cllr/gi, "Councillor").replace(/^Referral from (?:the )?/i, "Sent by the ")
+  .replace(/^Response to (?:an? )?motion by /i, "Follows a proposal by ").replace(/^Response to motions by /i, "Follows proposals by ").replace(/^Response to (?:an? )?motions?/i, "Follows an earlier proposal").replace(/^Motion by /i, "Proposed by ");
+
 /** "Motion by Councillor Burgess - Summerhall - referral from the Planning Committee" → the subject, then who moved
     it and where it came from. The Council's "By Councillor…" items are all motions. Anything unexpected stays whole. */
 const parts = (text) => {
   let title = numbered(text)[1], by = "", from = "";
   const mover = title.match(/^((?:emergency )?motion )?by (?:the )?((?:councillor|cllr|lord provost).*?)(?:\s+[-–—]\s*|\s*[–—]\s*|-\s+)(.+)$/i);
   if (mover) {
-    by = `${/^emerg/i.test(title) ? "Emergency motion" : "Motion"} by ${mover[2].replace(/councillor(s?)/i, "Cllr$1").replace(/^lord/i, "the Lord")}`;
+    by = `${/^emerg/i.test(title) ? "Urgent proposal" : "Proposed"} by ${mover[2].replace(/(?:councillor|cllr)(s?)/i, "Councillor$1").replace(/^lord/i, "the Lord")}`;
     title = mover[3];
   }
   const tail = title.match(/^(.*?)\s*[-–—]\s*((?:referral from|response to (?:a )?motions?|motion by|report by|application (?:no|for)\b)\b.*)$/i);
-  if (tail?.[1].trim()) [title, from] = [tail[1].trim(), tail[2][0].toUpperCase() + tail[2].slice(1).replace(/councillor/gi, "Cllr").replace(/Motion/g, "motion")];
+  if (tail?.[1].trim()) [title, from] = [tail[1].trim(), origin(tail[2])];
   if (/^leader.?s report/i.test(title)) [title, from] = ["Questions to the Council Leader", "Leader’s report"];
+  title = HEADINGS.find(([old]) => old.test(title.trim()))?.[1] || title;
   return { title, by, from };
 };
 const subject = (text) => parts(text).title;
 const words = (s) => plain(s).split(/[^a-z0-9]+/).filter(Boolean);
-const rank = (label) => /^main/i.test(label) ? 0 : /^append/i.test(label) ? 2 : 1;   // the main paper, then others, then appendices
+const rank = (label) => /^main/i.test(label) ? 0 : /^(append|annex)/i.test(label) ? 2 : 1;   // the main paper, then others, then annexes and appendices
 /** What to call each paper. The Council's file names mostly repeat the item's title, so only what they add is kept. */
 const papersOf = (it) => {
   const own = new Set(words(it.text)), used = {};
-  return it.papers.map(([name, url]) => {
+  const found = it.papers.map(([name, url]) => {
     const bare = name.replace(/^item\s+[\d.]+[a-z]?\s*[-–—:]?\s*|^\d+(?:\.\d+)+[a-z]?\s*[-–—:]?\s*|^\d+\s*(?:[-–—:]\s*|$)/i, "").replace(/^\([a-z]\)\s*[-–—]?\s*/i, "")
-      .replace(/_/g, " ").replace(/(?:\s*[-–—]?\s*\b(?:v\d+(?:\.\d+)?|final|redacted))+$/i, "").replace(/\bNoR\b/, "Notice of Review").trim();
-    const extra = bare.match(/\bappendi(?:x|ces)\b.*/i)?.[0], all = words(bare);
-    const repeats = all.filter((w) => own.has(w)).length >= all.length * 0.6;
+      .replace(/_/g, " ").replace(/(?:\s*[-–—]?\s*\b(?:v\d+(?:\.\d+)?|final|redacted))+$/i, "").replace(/\bCllrs?\b\.?/gi, (x) => /s\.?$/i.test(x) ? "Councillors" : "Councillor").replace(/\bNoR\b/, "Notice of Review").trim();
+    const extra = bare.match(/\b(?:appendi(?:x|ces)\b|annex(?:es)?(?=\s+(?:\d|[a-z]\b)|$)|app(?:en)?\.?(?=\s*\d)).*/i)?.[0].replace(/^app(?:en)?\.?(?=\s*\d)\s*/i, "Appendix ").replace(/^(\w+ )0+(?=\d)/, "$1");
+    const all = words(bare), repeats = all.filter((w) => own.has(w)).length >= all.length * 0.6;
     const adds = bare.split(/\s+[-–—]\s+/).filter((bit) => words(bit).some((w) => !own.has(w))).join(" - ");
     let label = extra || (repeats ? "" : /^[\d\s.]*(?:[a-z]{3,9}[\s\d.]*)?$/i.test(adds) && /\d/.test(adds) ? bare : adds);
+    return { label, adds, url, name, passed: /\breferr(?:al|ed)\b|\bto F&R$/i.test(bare) };
+  });
+  const same = found.filter((p) => !p.label);       // named after the item itself: at most one of them is the main paper
+  if (same.length > 1) {
+    const reports = same.filter((p) => !p.passed);      // the report itself, rather than another committee passing it on
+    for (const p of same) p.label = reports.length && p.passed ? "Report from the other committee" : reports.length === 1 ? "" : p.adds;
+    same.filter((p) => !p.label).slice(1).forEach((p) => { p.label = `Paper ${found.indexOf(p) + 1}`; });
+  }
+  return found.map(({ label, url, name }) => {
     label = label ? label[0].toUpperCase() + label.slice(1) : it.papers.length > 1 ? "Main paper" : "Read the paper";
     used[label] = (used[label] || 0) + 1;
     return [used[label] > 1 ? `${label} (${used[label]})` : label, url, name];
@@ -85,32 +142,45 @@ const papersOf = (it) => {
 const paperLink = ([text, href, title = ""]) => el("a", { href, title, target: "_blank", rel: "noopener" }, text);
 /** On a councillor's motion, the main paper is the motion itself */
 const motionOf = (it) => parts(it.text).by ? papersOf(it).find(([label]) => label === "Read the paper" || label === "Main paper") : null;
-/** "Motion by Cllr Burgess", linked to the motion when it's published */
+/** "Proposed by Councillor Steve Burgess", linked to the motion when it's published */
 const byline = (it) => { const { by } = parts(it.text), paper = motionOf(it); return paper ? paperLink([by, paper[1], paper[2]]) : by; };
-/** An item's other papers and planning application */
+/** An item's other papers and planning application, on one line: past two, the rest wait behind a button */
 const papersFor = (it) => {
-  const link = paperLink, motion = motionOf(it)?.[1];
-  const found = papersOf(it).filter(([, url]) => url !== motion), plan = it.plan ? link([`Planning application ${it.plan[0]}`, it.plan[1]]) : null;
-  if (!found.length && !plan) return null;
-  return el("div", { className: "papers" }, found.length && found[0][0] !== "Read the paper" ? el("strong", {}, "Papers") : null, found.map(link), plan);
+  const motion = motionOf(it)?.[1], links = papersOf(it).filter(([, url]) => url !== motion).map(paperLink);
+  if (it.plan) links.splice(1, 0, paperLink([`Planning application ${it.plan[0]}`, it.plan[1]]));
+  const own = it.page ? el("a", { href: `${it.page}/` }, "This debate on its own page") : null;
+  if (!links.length) return own && el("div", { className: "papers" }, own);
+  const rest = links.length > 2 ? links.splice(1) : [];
+  const more = rest.length ? el("button", { className: "unfold", ariaExpanded: "false", onclick: () => {
+    const open = more.ariaExpanded === "false";
+    more.ariaExpanded = String(open);
+    more.textContent = open ? "Show fewer" : `${rest.length} more papers`;
+    rest.forEach((x) => { x.hidden = !open; });
+  } }, `${rest.length} more papers`) : null;
+  rest.forEach((x) => { x.hidden = true; });
+  return el("div", { className: "papers" }, links, rest, more, own);
 };
 const routine = /^(order of business|declarations? of interests?|deputations?|minutes?\b|(forward )?work programme|rolling actions|business bulletin|start of meeting|agenda reports pack|appointment of convener)/i;
 const talk = (who) => who.reduce((n, [, , d]) => n + d, 0);
 
-/** The latest Full Council: its longest debates, and the longest speeches in each */
+/** The latest Full Council: its longest debates, and the longest speeches in each. Or the debates chosen in static/corrections.json, which can come from other meetings */
 function chamber({ people, meetings, front }) {
-  const m = meetings.find((x) => x.id === front.id), url = `${root}meetings/${m.path}/`;
-  const earlier = meetings.filter((x) => x.title === m.title && x.when < m.when).slice(0, 3);
+  const top = meetings.find((x) => x.id === front.id), away = front.leads.some((d) => d.id);
+  const earlier = meetings.filter((x) => x.title === top.title && x.when < top.when).slice(0, 3);
   return el("section", { className: "chamber" },
     el("div", { className: "top" }, el("h1", { className: "unseen" }, "What councillors debated"),
-      el("p", { className: "what" }, el("strong", {}, "Full Council"), " is when all of Edinburgh’s councillors meet to debate the city’s biggest issues, question the Council Leader and make major decisions, including the yearly budget."),
-      el("a", { className: "go", href: url }, `Watch the ${day(m.when, { day: "numeric", month: "long" })} meeting`)),
-    el("ul", { className: "debates" }, front.leads.map(({ item, start, still, who }, n) => {
-      const [text, , all] = m.items[item];
+      away ? null : el("p", { className: "what" }, el("strong", {}, "Full Council"), " is when all of Edinburgh’s councillors meet to debate the city’s biggest issues, question the Council Leader and make major decisions, including the yearly budget."),
+      front.chosen ? el("p", { className: "chosen quiet" }, "Debates chosen by the editor") : null,
+      away ? null : el("a", { className: "go", href: `${root}meetings/${top.path}/` }, `Watch the ${day(top.when, { day: "numeric", month: "long" })} meeting`)),
+    el("ul", { className: "debates" }, front.leads.map(({ id, item, start, still, who, title, line }, n) => {
+      const m = id ? meetings.find((x) => x.id === id) : top, url = `${root}meetings/${m.path}/`;
+      const [text, from] = m.items[item], end = m.items[item + 1]?.[1] ?? m.secs;     // timed as on the meeting's page, pauses and votes included
       return el("li", {},
         el("a", { className: "lead", href: at(m, start) },
-          el("span", { className: "still" }, el("img", { loading: n ? "lazy" : "eager", src: url + still, alt: "", width: 640, height: 360 }), el("span", { className: "length" }, lasts(talk(all)))),
-          el("strong", {}, subject(text))),
+          el("span", { className: "still" }, el("img", { loading: n ? "lazy" : "eager", src: url + still, alt: "", width: 640, height: 360 }), el("span", { className: "length" }, lasts(end - from))),
+          el("strong", {}, title || subject(text))),
+        away ? el("p", { className: "quiet" }, `${m.title}, ${day(m.when, { day: "numeric", month: "long" })}`) : null,
+        line ? el("p", {}, line) : null,
         el("ul", { className: "speakers" }, who.slice(0, n ? 3 : 5).map(([p, t, d]) => el("li", {}, el("a", { href: at(m, t) }, face(people[p]), el("span", { className: "name" }, people[p].name), el("span", { className: "quiet" }, lasts(d)))))),
         el("a", { className: "whole", href: at(m, start) }, "Full debate"));
     })),
@@ -127,13 +197,13 @@ function card(m) {
 }
 
 const month = (when) => day(when, { month: "long", year: "numeric" });
-/** Where this site starts, and where to find anything before that */
-const before = ({ since }) => el("p", { className: "before quiet" }, `Meetings since ${month(since)}. For earlier ones, see the `,
-  el("a", { href: "https://edinburgh.public-i.tv/core/portal/webcasts", target: "_blank", rel: "noopener" }, "official webcasts"), ".");
+/** The end of a list: more of it, where this site starts, and where to find anything before that */
+const ending = (more, { since }) => el("div", { className: "ending" }, more, el("p", { className: "quiet" }, `Meetings since ${month(since)}. For earlier ones, see the `,
+  el("a", { href: "https://edinburgh.public-i.tv/core/portal/webcasts", target: "_blank", rel: "noopener" }, "official webcasts"), "."));
 
 function listing(index) {
   const { meetings } = index;
-  const grid = el("ul", { className: "grid" }), more = el("button", { className: "more", onclick: () => draw(12) }, "Show more");
+  const grid = el("ul", { className: "grid" }), more = el("button", { className: "more", onclick: () => draw(12) }, "Show more meetings");
   const names = [...new Set(meetings.map((m) => m.title))].sort((a, b) => a.localeCompare(b));
   let shown = 0, chosen = meetings;
   const draw = (n) => {
@@ -146,10 +216,10 @@ function listing(index) {
     shown = 0; grid.replaceChildren(); draw(12);
   } }, el("option", { value: "" }, "All committees"), names.map((n) => el("option", { value: n }, n)));
   draw(12);
-  return [index.front ? chamber(index) : null, el("div", { className: "bar" }, el(index.front ? "h2" : "h1", {}, "Meetings"), pick), grid, more, before(index)];
+  return [index.front ? chamber(index) : null, el("div", { className: "bar" }, el(index.front ? "h2" : "h1", {}, "Meetings"), pick), grid, ending(more, index)];
 }
 
-function results(index, q) {
+function results(index, q, areas) {
   const words = plain(q).split(/[^a-z0-9]+/).filter(Boolean);
   const names = index.people.map((p) => plain(p.name));
   const people = words.length ? index.people.filter((_, i) => words.every((w) => names[i].split(/[^a-z0-9]+/).some((n) => n.startsWith(w)))) : [];
@@ -158,12 +228,14 @@ function results(index, q) {
     const where = plain(`${m.title} ${m.title === "Full Council" ? "City of Edinburgh Council " : ""}${day(m.when)}`);
     for (const [text, s, who] of m.items) {
       const said = who.filter(([p]) => words.some((w) => names[p].split(/[^a-z0-9]+/).some((n) => n.startsWith(w))));
-      const hay = plain(text), rest = said.map(([p]) => names[p]).join(" ");
+      const hay = plain(`${text} ${subject(text)}`), rest = said.map(([p]) => names[p]).join(" ");
       // something must match the item or a speaker, not only the committee's name
       if (words.every((w) => `${hay} ${where} ${rest}`.includes(w)) && (said.length || words.some((w) => hay.includes(w)))) hits.push({ m, text, s, who: said.length ? said : who });
     }
   }
-  const list = el("ol", { className: "hits" }), more = el("button", { className: "more", onclick: () => draw() }, "Show more");
+  const starts = (h) => words.every((w) => ` ${plain(`${h.text} ${h.m.title} ${h.who.map(([p]) => names[p]).join(" ")}`).replace(/[^a-z0-9]+/g, " ")}`.includes(` ${w}`));
+  hits.sort((a, b) => starts(b) - starts(a));       // "Leith" before "Inverleith"; otherwise newest first
+  const list = el("ol", { className: "hits" }), more = el("button", { className: "more", onclick: () => draw() }, "Show more results");
   let shown = 0;
   const draw = () => {
     list.append(...hits.slice(shown, shown + 40).map((h) => hit(index, h)));
@@ -172,8 +244,10 @@ function results(index, q) {
   };
   draw();
   return [el("h1", {}, `Results for “${q}”`),
+    ...areas,
     people.length ? el("ul", { className: "people" }, people.slice(0, 6).map(person)) : null,
-    hits.length ? list : people.length ? null : el("p", {}, "Nothing matches. Try fewer words, or a councillor’s surname."), more, before(index)];
+    hits.length ? list : people.length || areas.length ? null : el("div", {}, el("p", {}, `Nothing matches “${q}”.`),
+      el("p", {}, "Search covers the titles of agenda items and councillors’ names, not everything said in a meeting. Another word for the same thing may work.")), ending(more, index)];
 }
 
 function hit(index, { m, text, s, who }) {
@@ -194,6 +268,53 @@ const svg = (tag, attrs, ...kids) => {
 };
 const wardSlug = (name) => plain(name).replace(/[^a-z0-9]+/g, "-");
 
+/** Finds wards by the name of a neighbourhood, or by their own: [{ ward, names, near }], best first. whole: only a name typed in full. Forgives a slip when nothing matches */
+async function finder() {
+  const [{ wards }, { places }] = await Promise.all([get("wards.json"), get("places.json")]);
+  const split = (t) => plain(t).split(/[^a-z0-9]+/).filter(Boolean), bare = (t) => split(t).join(" ").replace(/^the /, "");
+  const all = [...wards.map(([name], i) => ({ name, i, near: [], ward: true })), ...places.map(([name, i, ...near]) => ({ name, i, near }))].map((x) => ({ ...x, own: split(x.name) }));
+  const slip = (a, b) => {                          // one letter wrong, missing, extra or swapped
+    let n = 0;
+    while (n < a.length && a[n] === b[n]) n++;
+    const [x, y] = [a.slice(n), b.slice(n)];
+    return x.slice(1) === y.slice(1) || x.slice(1) === y || x === y.slice(1) || (x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2));
+  };
+  return (text, whole) => {
+    const q = split(text), full = bare(text);
+    if (full.length < 2) return [];
+    const same = (x) => bare(x.name) === full || (x.ward && x.name.split(" / ").some((part) => bare(part) === full));
+    const begins = (x) => q.every((w) => x.own.some((o) => o.startsWith(w)));
+    let found = all.filter(same);
+    if (!whole) {
+      found.push(...all.filter((x) => !same(x) && begins(x)));
+      if (!found.length) found = all.filter((x) => q.every((w) => x.own.some((o) => o.startsWith(w) || (w.length > 4 && w[0] === o[0] && slip(w, o)))));
+    }
+    const out = new Map();
+    for (const x of found) {
+      const at = out.get(x.i) || { ward: wards[x.i][0], names: [], near: [] };
+      if (!x.ward) { if (x.name !== at.ward) at.names.push(x.name); at.near.push(...x.near.map((i) => wards[i][0]).filter((n) => !at.near.includes(n))); }
+      out.set(x.i, at);
+    }
+    return [...out.values()];
+  };
+}
+/** A ward someone found by place, with its councillors. A neighbourhood has no official edge, so one near a boundary names the ward next to it too */
+const area = ({ ward, names, near }, people) => {
+  const to = (w) => el("a", { href: `${root}councillors/?ward=${wardSlug(w)}` }, w), one = names.length === 1 && plain(names[0]) !== plain(ward);
+  return el("section", { className: "area" }, el("h2", {}, one ? `${names[0]}: ` : "", to(ward), " ward"),
+    one && near.length ? el("p", { className: "quiet" }, `${names[0]} is close to the edge of this ward, so part of it may be in `, near.flatMap((w, i) => [i ? " or " : "", to(w)]), ".") : !one && names.length ? el("p", { className: "quiet" }, `Includes ${names.slice(0, 6).join(", ")}`) : "",
+    el("ul", { className: "people" }, people.filter((p) => p.now && p.ward === ward).map(person)));
+};
+/** For the main search: the councillors for a place typed in full. The search still works without it */
+const around = async (q) => {
+  try {
+    const found = (await finder())(q, true);
+    if (!found.length) return [];
+    const people = (await get("councillors.json")).sort(bySurname);
+    return found.slice(0, 2).map((x) => area(x, people));
+  } catch { return []; }
+};
+
 const person = (p) => el("li", {}, el("a", { href: `${root}councillors/${p.slug}/` }, face(p),
   el("span", {}, el("strong", {}, p.name), el("span", { className: "quiet" }, [p.ward, p.party].filter(Boolean).join(", ")))));
 
@@ -209,43 +330,54 @@ const link = (p) => el("a", { href: `${root}councillors/${p.slug}/` }, p.name);
 
 async function councillors() {
   const all = (await get("councillors.json")).sort(bySurname);
-  const [{ size, wards }, lead] = await Promise.all([get("wards.json"), posts()]), current = all.filter((p) => p.now);
+  const [{ size, wards }, lead, seekArea] = await Promise.all([get("wards.json"), posts(), finder().catch(() => () => [])]), current = all.filter((p) => p.now);
   const who = (slug) => current.find((p) => p.slug === slug);
   const seats = PARTIES.map(([name, brief, colour]) => ({ name, brief, colour, n: current.filter((p) => group(p) === name).length })).filter((g) => g.n).sort((a, b) => b.n - a.n);
-  const list = el("ul", { className: "people" }), areas = wards.map(([name, d]) => svg("path", { d, "data-ward": name }, svg("title", {}, name)));
+  const list = el("div", { className: "found", ariaLive: "polite" }), areas = wards.map(([name, d]) => svg("path", { d, "data-ward": name }, svg("title", {}, name)));
   const labels = wards.map(([name, , [x, y]]) => svg("text", { x, y }, name.split(" / ").map((part, i, a) => svg("tspan", { x, dy: i ? 48 : a.length > 1 ? -8 : 16 }, part + (i < a.length - 1 ? " /" : "")))));
-  const ward = el("select", { ariaLabel: "Ward", onchange: () => show() }, el("option", { value: "" }, "All wards"), wards.map(([n]) => el("option", { value: n }, n)));
-  const party = el("select", { ariaLabel: "Party", onchange: () => show() }, el("option", { value: "" }, "All parties"), seats.map((g) => el("option", { value: g.name }, g.name)));
+  const ward = el("select", { ariaLabel: "Ward", onchange: () => { seek.value = ""; show(); } }, el("option", { value: "" }, "All wards"), wards.map(([n]) => el("option", { value: n }, n)));
+  const party = el("select", { ariaLabel: "Party", onchange: () => { seek.value = ""; show(); } }, el("option", { value: "" }, "All parties"), seats.map((g) => el("option", { value: g.name }, g.name)));
+  const seek = el("input", { type: "search", ariaLabel: "Area or councillor’s name", placeholder: "Area or name", autocomplete: "off", spellcheck: false, oninput: () => { ward.value = party.value = ""; show(); if (matchMedia("(max-width: 40rem)").matches) picks.scrollIntoView({ block: "start" }); } });   // on a phone, clear of the keyboard
   const show = () => {
-    const q = new URLSearchParams();
+    const q = new URLSearchParams(), text = seek.value.trim();
+    if (text) {                                     // a neighbourhood, a ward or a name, as it's typed
+      const words = plain(text).split(/[^a-z0-9]+/).filter(Boolean);
+      const named = words.length && text.length > 1 ? current.filter((p) => { const own = plain(p.name).split(/[^a-z0-9]+/); return words.every((w) => own.some((n) => n.startsWith(w))); }) : [];
+      const found = seekArea(text).slice(0, 4), lit = found.slice(0, 1).map((x) => x.ward);
+      history.replaceState(null, "", `?find=${encodeURIComponent(text)}`);
+      areas.forEach((x) => x.classList.toggle("on", lit.includes(x.dataset.ward)));
+      return list.replaceChildren(...(named.length ? [el("ul", { className: "people" }, named.map(person))] : []), ...found.map((x) => area(x, all)),
+        ...(named.length || found.length || text.length < 2 ? [] : [el("p", {}, /\d/.test(text) ? "Postcodes and street numbers aren’t covered. Try the name of your area." : `No area or councillor matches “${text}”. Try a bigger area nearby, or choose a ward.`)]));
+    }
     if (ward.value) q.set("ward", wardSlug(ward.value));
     if (party.value) q.set("party", wardSlug(party.value));
     history.replaceState(null, "", String(q) ? `?${q}` : location.pathname);
     areas.forEach((x) => x.classList.toggle("on", x.dataset.ward === ward.value));
     const found = current.filter((p) => (!ward.value || p.ward === ward.value) && (!party.value || group(p) === party.value));
-    list.replaceChildren(...(found.length ? found.map(person) : [el("li", {}, `${short(party.value)} has no councillors in this ward.`)]));
+    list.replaceChildren(found.length ? el("ul", { className: "people" }, found.map(person)) : el("p", {}, `${short(party.value)} has no councillors in this ward.`));
   };
   // the menu does the same job for keyboards and screen readers, so the map is hidden from them
   const map = svg("svg", { viewBox: `0 0 ${size.join(" ")}`, class: "map", "aria-hidden": "true" }, areas, labels);
-  map.addEventListener("click", (e) => { const w = e.target.closest("[data-ward]")?.dataset.ward; if (w) { ward.value = w === ward.value ? "" : w; show(); } });
+  map.addEventListener("click", (e) => { const w = e.target.closest("[data-ward]")?.dataset.ward; if (w) { seek.value = ""; ward.value = w === ward.value ? "" : w; show(); } });
 
   const most = seats[0].n > current.length / 2;
   const top = (p, role, what) => p ? el("li", {}, el("a", { href: `${root}councillors/${p.slug}/` }, face(p), el("span", {}, el("strong", {}, p.name), el("span", {}, role), el("span", { className: "quiet" }, `${short(group(p))}. ${what}`)))) : null;
   const intro = el("details", { className: "runs fold" }, el("summary", {}, "Who runs the council?"), el("div", { className: "both" }, el("div", {},
-    el("ul", { className: "people" }, top(who(lead.leader), "Council Leader", "Heads the party running the council"), top(who(lead.provost), "Lord Provost", "Chairs Full Council and represents the city")),
+    el("ul", { className: "people" }, top(who(lead.leader), "Council Leader", "Heads the party running the council"), top(who(lead.provost), "Lord Provost", "Chairs Full Council and represents the city"), top(who(lead.depute), "Depute Leader", "Stands in for the Council Leader")),
     el("p", {}, most ? `${seats[0].name} has a majority of the ${current.length} seats.` : `Edinburgh has ${current.length} councillors and no party has a majority, so decisions need support from more than one party.`)),
     el("div", {}, el("div", { className: "seats", ariaHidden: "true" }, seats.map((g) => { const s = el("span"); s.style.flexGrow = g.n; s.style.background = g.colour; return s; })),
     el("ul", { className: "groups" }, seats.map((g) => {
       const alone = g.name === "Independent", dot = el("span", { className: "dot" });      // independents have no leader, so all are named
       const heads = alone ? current.filter((p) => group(p) === g.name) : lead.groups.map(who).filter((p) => p && group(p) === g.name);
       dot.style.background = g.colour;
-      return el("li", {}, dot, el("button", { className: "plain", onclick: () => { party.value = g.name; ward.value = ""; show(); picks.scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" }); } }, g.name),
+      return el("li", {}, dot, el("button", { className: "plain", onclick: () => { party.value = g.name; ward.value = seek.value = ""; show(); picks.scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" }); } }, g.name),
         el("b", {}, String(g.n)), el("span", { className: "quiet" }, heads.length ? [alone ? "" : `${title(g.name, heads.length)}: `, ...heads.flatMap((p, i) => [i ? (alone ? ", " : " and ") : "", link(p)])] : ""));
     })))));
-  const picks = el("div", { className: "picks" }, ward, party);
+  const picks = el("div", { className: "picks" }, seek, ward, party);
   main.append(el("h1", {}, "Councillors"), lead.groups.length ? intro : "", el("div", { className: "wards" }, map, el("div", {}, picks, list)));
   ward.value = wards.find(([n]) => wardSlug(n) === query.get("ward"))?.[0] || "";
   party.value = seats.find((g) => wardSlug(g.name) === query.get("party"))?.name || "";
+  if (!ward.value && !party.value) seek.value = (query.get("find") || "").slice(0, 60);
   show();
 }
 
@@ -257,7 +389,7 @@ async function councillor() {
     lead.groups.includes(id) && `${title(group(p), 1)} of the ${short(group(p)).replace(/s$/, "")} group`,
     ...(post?.chairs || []).map(([r, c]) => `${r}, ${c}`)].filter(Boolean);
   const near = all.filter((x) => x.now && x.ward === p.ward && x.slug !== id).sort(bySurname);
-  main.append(el("div", { className: "who" }, face(p, "face big"), el("div", {}, el("h1", {}, p.name),
+  main.append(el("div", { className: "who" }, p.ward ? el("img", { className: "streets", src: `${root}streets/${wardSlug(p.ward)}.svg`, alt: "", width: 608, height: 190 }) : "", face(p, "face big"), el("div", {}, el("h1", {}, p.name),
     el("p", { className: "quiet" }, p.ward ? el("a", { href: `${root}councillors/?ward=${wardSlug(p.ward)}` }, p.ward) : "", p.ward && p.party ? ", " : "", p.party),
     roles.length ? el("p", { className: "roles" }, roles.slice(0, id === lead.leader || id === lead.provost ? 1 : 2).join(". ")) : null,
     p.now && near.length ? el("p", { className: "quiet" }, "Also representing this ward: ", near.flatMap((x, i) => [i ? ", " : "", link(x)])) : null,
@@ -267,9 +399,10 @@ async function councillor() {
     el("ul", {}, post.chairs.map(([r, c]) => el("li", {}, c, el("span", { className: "quiet" }, ` ${r}`))), post.sits.map((c) => el("li", {}, c)))));
 
   const spoke = index.meetings.map((m) => ({ m, rows: m.items.flatMap(([text, , who]) => who.filter(([x]) => x === n).map(([, t, d]) => [text, t, d])) })).filter((x) => x.rows.length);
+  let more = "";
   if (!spoke.length) main.append(el("p", {}, "No speeches in the meetings on this site yet."));
   else {
-    const names = [...new Set(spoke.map((x) => x.m.title))].sort((a, b) => a.localeCompare(b)), box = el("div"), more = el("button", { className: "more", onclick: () => draw() }, "Show more");
+    const names = [...new Set(spoke.map((x) => x.m.title))].sort((a, b) => a.localeCompare(b)), box = el("div"); more = el("button", { className: "more", onclick: () => draw() }, "Show more meetings");
     let shown = 0, chosen = spoke;
     const row = (m, [text, t, d]) => el("li", {}, el("a", { href: at(m, t) }, el("span", {}, subject(text)), el("span", { className: "quiet" }, lasts(d))));
     const section = ({ m, rows }, i) => {             // the latest is open, with their five longest speeches
@@ -283,10 +416,10 @@ async function councillor() {
     const draw = () => { box.append(...chosen.slice(shown, shown + 5).map(section)); shown += 5; more.hidden = shown >= chosen.length; };
     const pick = el("select", { ariaLabel: "Committee", onchange: () => { chosen = pick.value ? spoke.filter((x) => x.m.title === pick.value) : spoke; shown = 0; box.replaceChildren(); draw(); } },
       el("option", { value: "" }, "All committees"), names.map((x) => el("option", { value: x }, x)));
-    main.append(el("div", { className: "bar speeches" }, el("h2", {}, `What ${p.name} said in council`), names.length > 1 ? pick : null), box, more);
+    main.append(el("div", { className: "bar speeches" }, el("h2", {}, `What ${p.name} said in council`), names.length > 1 ? pick : null), box);
     draw();
   }
-  main.append(before(index));
+  main.append(ending(more, index));
 }
 
 // ---- one meeting ----
@@ -301,16 +434,20 @@ const icon = (d) => {
   svg.append(path);
   return svg;
 };
-const ICONS = { play: "M5 3v14l12-7z", pause: "M5 3h4v14H5zM11 3h4v14h-4z", sound: "M3 7v6h3l5 4V3L6 7zM13 6.500v1.700a2 2 0 0 1 0 3.600v1.700a3.700 3.700 0 0 0 0-7z",
+const OPTION = /Mac/.test(navigator.platform) ? "Option" : "Alt";
+const ICONS = { back: "M4 3h3v14H4zM17 3v14L7.500 10z", next: "M13 3h3v14h-3zM3 3v14l9.500-7z", play: "M5 3v14l12-7z", pause: "M5 3h4v14H5zM11 3h4v14h-4z", sound: "M3 7v6h3l5 4V3L6 7zM13 6.500v1.700a2 2 0 0 1 0 3.600v1.700a3.700 3.700 0 0 0 0-7z",
   muted: "M3 7v6h3l5 4V3L6 7zM13 8l1-1 1.500 1.500L17 7l1 1-1.500 1.500L18 11l-1 1-1.500-1.500L14 12l-1-1 1.500-1.500z", full: "M3 3h5v2H5v3H3zM12 3h5v5h-2V5h-3zM3 12h2v3h3v2H3zM15 12h2v5h-5v-2h3z" };
 
 /** The video with its own bar: play, a scrubber, the time, speed, sound and full screen. where() is the place in the
     meeting, which runs ahead of the video while a jump is on its way; move() goes to a place without playing. */
-function player(video, secs, where, move) {
+function player(video, secs, where, move, only, step) {  // only: the first and last second of one debate; step(-1 or 1): to the speech before or after, while Option is held
   const button = (name, label, act) => el("button", { type: "button", ariaLabel: label, title: label, onclick: act }, icon(ICONS[name]));
   const become = (b, name, label) => { b.replaceChildren(icon(ICONS[name])); b.ariaLabel = b.title = label; };
   const toggle = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); };
-  const play = button("play", "Play", toggle), sound = button("sound", "Mute", () => { video.muted = !video.muted; });
+  const play = button("play", "Play", toggle), skip = (way, label, arrow) => el("button", { type: "button", className: "step", ariaLabel: label, title: step ? `${label} (${OPTION}: ${way < 0 ? "previous" : "next"} speech)` : label, onclick: (e) => { if (step && e.altKey) step(way); else move(begin + Math.min(length() - 1, Math.max(0, where() - begin + way * 30))); } },
+    svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: arrow }), svg("text", { x: 12, y: 16, "font-size": 8.5, "font-weight": 700, "text-anchor": "middle" }, "30")), step ? icon(ICONS[way < 0 ? "back" : "next"]) : "");
+  const sound = button("sound", "Mute", () => { video.muted = !video.muted; });
+  sound.classList.add("sound");
   const full = button("full", "Full screen", () => {
     if (document.fullscreenElement) document.exitFullscreen();
     else if (box.requestFullscreen) box.requestFullscreen().catch(() => {});
@@ -319,15 +456,36 @@ function player(video, secs, where, move) {
   const speed = el("select", { ariaLabel: "Playback speed", title: "Playback speed", onchange: () => { video.defaultPlaybackRate = video.playbackRate = +speed.value; speed.blur(); } },
     [0.75, 1, 1.25, 1.5, 1.75, 2].map((n) => el("option", { value: n, selected: n === 1 }, `${n}×`)));
   const fill = el("span"), time = el("span", { className: "clock" });
-  const scrub = el("div", { className: "scrub", role: "slider", tabIndex: 0, ariaLabel: "Place in the meeting" }, el("span", {}, fill));
-  const bar = el("div", { className: "controls" }, play, scrub, time, speed, sound, full), box = el("div", { className: "player awake" }, video, bar);
-  let held = null, timer;                           // where the scrubber is being dragged to
-  const length = () => Number.isFinite(video.duration) && video.duration ? video.duration : secs;
+  const scrub = el("div", { className: "scrub", role: "slider", tabIndex: 0, ariaLabel: only ? "Place in the debate" : "Place in the meeting" }, el("span", {}, fill)), spot = el("div", { className: "spot", hidden: true, ariaHidden: "true" });
+  scrub.append(spot);
+  const bar = el("div", { className: "controls" }, skip(-1, "Back 30 seconds", "M12 4V1L7.500 5l4.500 4V5.600a7.400 7.400 0 1 1-7.400 7.400H3a9 9 0 1 0 9-9z"), play, skip(1, "Forward 30 seconds", "M12 4V1l4.500 4L12 9V5.600a7.400 7.400 0 1 0 7.400 7.400H21a9 9 0 1 1-9-9z"), scrub, time, speed, sound, full), box = el("div", { className: "player awake" }, video, bar);
+  let held = null, timer, parts = [];               // held: where the scrubber is being dragged to; parts: when each item or speech starts, and its name
+  const begin = only ? only[0] : 0, length = () => only ? only[1] - begin : Number.isFinite(video.duration) && video.duration ? video.duration : secs;
   const draw = () => {
-    const t = Math.min(length(), held ?? where());
+    const t = Math.min(length(), held ?? where() - begin);
     fill.style.width = `${(t / length()) * 100}%`;
     time.textContent = `${clock(t)} / ${clock(length())}`;
-    Object.assign(scrub, { ariaValueMin: "0", ariaValueMax: String(Math.round(length())), ariaValueNow: String(Math.round(t)), ariaValueText: time.textContent });
+    Object.assign(scrub, { ariaValueMin: "0", ariaValueMax: String(Math.round(length())), ariaValueNow: String(Math.round(t)), ariaValueText: [time.textContent, during(t)].filter(Boolean).join(", ") });
+  };
+  const during = (t) => parts.findLast(([s]) => s <= t + begin)?.[1] || "";
+  /** The bar is divided where each part starts. Parts too close together to tell apart share a division, but each is still named */
+  const divide = () => {
+    scrub.querySelectorAll("i").forEach((i) => i.remove());
+    const wide = scrub.clientWidth;
+    let last = 0;
+    for (const [s] of parts) {
+      const x = ((s - begin) / length()) * wide;
+      if (x - last < 9 || wide - x < 9) continue;
+      const i = el("i");
+      i.style.left = `${last = x}px`;
+      spot.before(i);
+    }
+  };
+  const name = (x) => {                             // the time and what's on there, above the pointer
+    const r = scrub.getBoundingClientRect(), at = Math.min(r.width, Math.max(0, x - r.left)), t = (at / r.width) * length();
+    spot.hidden = false;
+    spot.replaceChildren(el("b", {}, clock(t)), during(t));
+    spot.style.left = `${Math.min(r.width - spot.offsetWidth, Math.max(0, at - spot.offsetWidth / 2))}px`;
   };
   const wake = () => { box.classList.add("awake"); clearTimeout(timer); timer = setTimeout(() => { if (held === null) box.classList.remove("awake"); }, 3000); };
   const place = (x) => { const r = scrub.firstChild.getBoundingClientRect(); held = Math.min(1, Math.max(0, (x - r.left) / r.width)) * length(); draw(); };
@@ -335,13 +493,15 @@ function player(video, secs, where, move) {
     if (e.button) return;
     try { scrub.setPointerCapture(e.pointerId); } catch { /* not a real pointer */ }
     place(e.clientX);
+    name(e.clientX);
   });
-  scrub.addEventListener("pointermove", (e) => { if (held !== null) place(e.clientX); });
-  scrub.addEventListener("pointerup", () => { if (held !== null) { const t = held; held = null; move(t); } });   // the video moves once, on letting go
-  scrub.addEventListener("pointercancel", () => { held = null; draw(); });
+  scrub.addEventListener("pointermove", (e) => { if (held !== null) place(e.clientX); if (held !== null || e.pointerType === "mouse") name(e.clientX); });
+  scrub.addEventListener("pointerleave", () => { if (held === null) spot.hidden = true; });
+  scrub.addEventListener("pointerup", () => { if (held !== null) { const t = held; held = null; move(t + begin); } spot.hidden = true; });   // the video moves once, on letting go
+  scrub.addEventListener("pointercancel", () => { held = null; spot.hidden = true; draw(); });
   scrub.addEventListener("keydown", (e) => {
-    const t = { ArrowRight: where() + 5, ArrowLeft: where() - 5, PageUp: where() + 60, PageDown: where() - 60, Home: 0, End: length() - 1 }[e.key];
-    if (t !== undefined) { e.preventDefault(); move(Math.min(length() - 1, Math.max(0, t))); }
+    const t = { ArrowRight: where() - begin + 5, ArrowLeft: where() - begin - 5, PageUp: where() - begin + 60, PageDown: where() - begin - 60, Home: 0, End: length() - 1 }[e.key];
+    if (t !== undefined) { e.preventDefault(); move(begin + Math.min(length() - 1, Math.max(0, t))); }
   });
   let asleep = false;                               // on a phone, the first tap only brings the bar back
   box.addEventListener("pointerdown", () => { asleep = !box.classList.contains("awake") && !video.paused; wake(); });
@@ -356,68 +516,257 @@ function player(video, secs, where, move) {
   video.addEventListener("waiting", () => box.classList.add("loading"));
   for (const name of ["playing", "canplay", "seeked", "pause"]) video.addEventListener(name, () => box.classList.remove("loading"));
   document.addEventListener("fullscreenchange", () => { full.ariaLabel = full.title = document.fullscreenElement ? "Leave full screen" : "Full screen"; });
+  if (step) {                                       // holding Option turns the two skip buttons into previous and next speech
+    const option = (e) => box.classList.toggle("by-speech", Boolean(e.altKey));
+    for (const kind of ["keydown", "keyup", "pointermove"]) document.addEventListener(kind, option);
+    addEventListener("blur", option);
+  }
+  new ResizeObserver(divide).observe(scrub);
+  video.addEventListener("durationchange", divide);
   draw();
-  return { box, draw };
+  return { box, draw, name: (all) => { parts = all; divide(); draw(); } };
 }
 
+/** The time in the address, as in #t=7995 */
+const placed = () => +(location.hash.match(/^#t=(\d+)/)?.[1] || 0);
+
+const portrait = (m, name, slug) => face({ name: name.replace(/^(?:Cllr|Councillor)\.? /, ""), slug, photo: m.faces.includes(slug) });
+
+/** One item of the running order, with who spoke on it: the same on a meeting's page and a debate's own. alone: a debate's own page, which names it already, so only the speeches, timed from the first */
+function orderItem(m, it, end, go, alone) {
+  const rows = [];
+  const [no] = numbered(it.text), { title, by } = parts(it.text), apart = !it.sp.length && motionOf(it);
+  const head = [el("span", { className: "no" }, no), el("span", { className: "title" }, marked(title, STANDING), by && !apart ? el("span", { className: "by" }, byline(it)) : "", it.decided && it.sp.length && (became(it.decided) || it.decided.votes.length || simply(it.decided) || withdrawn(it.decided)) ? el("span", { className: "tag" }, ({ amended: "Amended, then approved", changed: `Amended as ${it.decided.won?.by} proposed`, replaced: `Replaced by ${it.decided.won?.by}’s proposal`, instead: `${it.decided.won?.by}’s proposal approved instead`, kept: "Proposal to suspend a council rule rejected", same: "Approved" }[became(it.decided)] || (it.decided.votes.length ? "Decided by a vote" : simply(it.decided) || "Withdrawn"))) : ""), el("span", { className: "quiet" }, lasts(Math.max(1, end - it.s)))];
+  const papers = alone ? null : papersFor(it);
+  const li = el("li");
+  if (!it.sp.length) {
+    const plain = !STANDING.test(title), b = plain ? el("button", { className: "item" }, head) : el("div", { className: "item", tabIndex: -1 }, el("button", { className: "cover", ariaLabel: title }), head);   // a term is a button, and can't sit inside one
+    li.onclick = (e) => { if (!e.target.closest("a, .verdict, summary, .papers button")) go(it.s, true); };   // anywhere on the row
+    rows.push({ s: it.s, e: end, node: b, li, it });
+    li.append(b, apart ? el("p", { className: "by apart" }, byline(it)) : "", papers || "");   // a link can't sit inside a button
+    return { li, rows };
+  }
+  const box = alone ? null : el("details", {}, el("summary", { className: "item" }, head));
+  const short = [];
+  const list = el("ul", {}, it.sp.map(([p, s, d]) => {
+    const [name, role] = m.people[p], slug = m.who[p];
+    const b = el("button", { onclick: () => go(s, true) }, el("span", { className: "time" }, clock(alone ? s - it.sp[0][1] : s)),
+      " ", el("strong", {}, name), " ", role ? el("span", { className: "quiet" }, role) : "", " ", el("span", { className: "quiet long" }, lasts(d)));   // the length sits by the party, so names get the full width
+    const row = el("li", {}, b, slug ? el("a", { className: "whose", href: `${root}councillors/${slug}/`, ariaLabel: `${name}’s page`, title: `${name}’s page` }, portrait(m, name, slug)) : "");   // the picture opens their page; the rest of the row plays
+    // he chairs Full Council, so his are mostly "thank you"; anyone else's may matter
+    if (d < 10 && name === "Councillor Robert Aldridge") { row.hidden = true; short.push(row); }
+    rows.push({ s, e: s + d, node: b, li, box, row, it, p });
+    return row;
+  }));
+  if (short.length === it.sp.length) short.splice(0).forEach((r) => { r.hidden = false; });
+  if (short.length) list.append(el("li", {}, el("button", { className: "all", onclick: (e) => { short.forEach((r) => { r.hidden = false; }); e.currentTarget.parentElement.remove(); } }, "Show short remarks")));
+  box?.append(papers || "", list);
+  li.append(box || list);
+  return { li, rows, box };
+}
+
+/** Under a debate's name: whose motion it is, its papers, and the meeting it was in */
+function origins(m, it, date) {
+  const { by, from } = parts(it.text), [no] = numbered(it.text);
+  return el("div", { className: "origins" }, by ? el("p", {}, byline(it)) : null, from ? el("p", { className: "quiet" }, from) : null, papersFor(it),
+    el("p", { className: "quiet" }, el("a", { href: `../#t=${it.sp[0][1]}` }, `${m.title}, ${date}`), no ? `, item ${no}` : ""));
+}
+
+/** The amendment the minute says was approved, when it sets out who moved what */
+const winner = ({ won, moved = [] }) => /^am/.test(won?.what || "") ? moved.find((p) => p.name === won.what) || (won.what === "amendment" && moved.filter((p) => /^am/.test(p.name)).length === 1 && moved.find((p) => /^am/.test(p.name))) || null : null;
+/** A vote not to suspend a Standing Order for one item: "to allow discussion of Programme for Government", or "" unless the two proposals are "To suspend …" and exactly that with "not" */
+const kept = ({ won, moved }) => {
+  const [asked, against] = (moved || []).map((p) => p.text.join(" ").trim());
+  if (moved?.length !== 2 || won?.by !== moved[1].by || won.changed || !/^am/.test(won.what) || against !== asked.replace(/^To suspend /, "To not suspend ") || against === asked) return "";
+  const topic = asked.match(/^To suspend Standing Order [\d.]+ \(to allow discussion to take place\) during consideration of Item [\d.]+ on the agenda \((.+?)(?: [–-] referral from .+)?\)\.?$/)?.[1];
+  return topic ? `to allow discussion of ${topic}` : "";
+};
+/** What became of the original, only as far as the minute says: "amended", "replaced", "instead" (another was approved), "kept" (a rule was not suspended), "same", or "" */
+const became = (d) => {
+  if (!d.won) return "";
+  if (kept(d)) return "kept";
+  if (!/^am/.test(d.won.what)) return d.moved && d.moved[0].by !== d.won.by ? "" : d.won.changed ? "amended" : "same";
+  const text = winner(d)?.text.slice(0, 2).join(" ") || "";
+  if (winner(d)?.became?.includes("instead") || /^(?:council )?(?:to )?deletes? (?:all of )?the motion\b.*(?:replace|insert)/i.test(text)) return "replaced";
+  return /^(?:\d+\) )?(?:to )?(?:adds?|amends?)\b.*\b(?:motion|paragraph)/i.test(text) ? "changed" : "instead";
+};
+/** A decision on nobody's proposal, in a word: "Approved" if anything was approved or agreed, "Noted" if it was noted, perhaps with more asked for or passed on, or "" where either would mislead (put off, withdrawn, turned down) */
+const simply = (d) => {
+  const all = d.text.join(" "), points = d.text.map((p) => p.replace(/^\W*(?:\d+|[a-z])\s*\)\.?\s*/i, ""));
+  if (d.won || d.votes.length || /\bwithdrawn\b|\bnot (?:be )?(?:progress|proceed|approv|agree)/i.test(all) || points.some((p) => /^To (?:defer|continue|refuse|reject|object|set aside)\b/i.test(p))) return "";
+  if (points.some((p) => /^(?:To |The )?(?:also |further |formally )?(?:approves?|agrees?)\b(?! to (?:receive|note))|\band to (?:approve|agree)\b/i.test(p))) return "Approved";
+  return points.some((p) => /^(?:To )?(?:also |further |otherwise |therefore )*notes?\b/i.test(p)) ? "Noted" : "";
+};
+const withdrawn = (d) => d.text.length === 1 && /^To note that the motion\b.*\bwithdrawn\.?$/i.test(d.text[0]);
+const both = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+/** What happened to the original proposal, in a sentence */
+const result = (d) => {
+  const { won, moved } = d, how = became(d);
+  if (!won) return moved && d.votes.length ? "Decided by a vote. The minutes don’t say whose proposal was approved." : "";
+  if (!moved) return `${/^am/.test(won.what) ? `Another proposal, by ${won.by},` : `${won.by}’s proposal`} was approved${won.changed ? ", after being amended" : ""}.`;
+  const first = `${moved[0].by}’s proposal`, joined = [...new Set(moved.slice(1).filter((p) => p.became?.includes("joined")).map((p) => p.by))];
+  return { amended: `${first} was amended${joined.length ? ` to take in changes from ${both(joined)}` : ""}, then approved.`, same: `${first} was approved as first proposed.`,
+    replaced: `${first} was replaced by one from ${won.by}, which was approved.`, changed: `${first} was amended as ${won.by} proposed, then approved.`,
+    kept: `A proposal to suspend a council rule, ${kept(d)}, was rejected.`,
+    instead: `${won.by}’s proposal was approved instead of ${first}.` }[how] || `${won.by}’s proposal was approved.`;
+};
+/** One side of a vote: "For Amendment 1 (as adjusted)" → "Councillor Stephen Jenkinson’s proposal, as amended". Anything unexpected stays as the minute has it */
+const sideName = (d, side) => {
+  if (/^abstentions?$/i.test(side)) return "Abstained";
+  const [, way, what, no = "", rest] = side.match(/^(for|against) (?:the )?(motion|amendment)( \d+)?\b(.*)$/i) || [];
+  if (!what) return side;
+  const amend = /^am/i.test(what), moved = d.moved || [], amendments = moved.filter((p) => /^am/.test(p.name));
+  const mine = amend ? amendments.find((p) => p.name === `amendment${no}`) || (amendments.length === 1 ? amendments[0] : null) : moved.findLast((p) => !/^am/.test(p.name));
+  const by = !amend && d.won?.what === "motion" ? d.won.by : mine?.by;
+  const name = by ? `${by}’s proposal${amend && amendments.filter((p) => p.by === by).length > 1 ? no : ""}` : amend ? `other proposal${no}` : "main proposal";
+  return `${/^ag/i.test(way) ? "Against " : ""}${name}`.replace(/^./, (c) => c.toUpperCase()) + rest.replace(/ \(?as adjusted\)?/i, ", as amended").replace(/ \(replacing the motion\)/i, "");
+};
+/** Who voted that way, and what the minute calls that side */
+const voters = (r, name) => [r.names ? el("p", { className: "quiet" }, r.names) : null, name === r.side ? null : el("p", { className: "quiet" }, `In the minutes: “${r.side}”`)];
+/** Some of the Council's own words, the first few paragraphs until asked for */
+const wording = (paragraphs, most = 4) => {
+  const text = el("div", { className: "minute" }, paragraphs.map((t, i) => el("p", { hidden: i >= most }, t)));
+  if (paragraphs.length > most) text.append(el("button", { className: "plain", onclick: (e) => { for (const p of text.children) p.hidden = false; e.currentTarget.remove(); } }, "Show it all"));
+  return text;
+};
+const tallies = (d) => d.votes.map((v, i) => {
+  const most = Math.max(...v.map((r) => r.n));
+  return el("div", { className: "tally" }, el("h3", {}, d.votes.length > 1 ? `Vote ${i + 1}` : "The vote"), v.map((r) => {
+    const bar = el("span", { className: "amount" });
+    bar.style.width = `${(r.n / most) * 100}%`;
+    const name = sideName(d, r.side), head = [el("span", {}, name), el("b", {}, String(r.n)), bar];
+    return r.names || name !== r.side ? el("details", {}, el("summary", {}, head), voters(r, name)) : el("div", { className: "side" }, head);
+  }));
+});
+/** Each amendment: who proposed it, what the minute says became of it, and its words */
+const amendments = (d) => {
+  const lost = (p) => d.won && d.votes.at(-1)?.some((r) => new RegExp(`^for (?:the )?${p.name}\\b(?! \\d)`, "i").test(r.side));
+  const fate = (p) => p === winner(d) ? "Approved" : p.became?.includes("joined") && d.won?.what === "motion" ? "Added to the original" : p.became?.includes(winner(d)?.name) ? `Added to ${winner(d).by}’s proposal` : lost(p) ? "Not approved" : "";
+  return el("div", { className: "amendments" }, d.moved.slice(1).map((p) => el("details", {}, el("summary", {}, el("span", {}, p.by), el("span", { className: p === winner(d) ? "fate won" : "fate" }, fate(p))), wording(p.text, 99))));
+};
+/** The steps of a decision: [short name, what it comes to in a few words, the whole of it] */
+const steps = (d) => {
+  const last = d.votes.at(-1)?.filter((r) => !/^abst/i.test(r.side)).map((r) => r.n).sort((a, b) => b - a), n = (d.moved?.length || 1) - 1;
+  return [d.moved && ["Original proposal", d.moved[0].by, () => wording(d.moved[0].text, 3)],
+    n && [n > 1 ? "Changes put forward" : "Change put forward", n > 1 ? `By ${n} councillors` : d.moved[1].by, () => amendments(d)],
+    d.votes.length && [d.votes.length > 1 ? `${d.votes.length} votes` : "Vote", `${last.join(" to ")}${d.votes.length > 1 ? " in the last" : ""}`, () => el("div", {}, tallies(d))],
+    ["What was approved", d.won ? `${d.won.by}’s proposal${d.won.changed ? ", as amended" : kept(d) ? " not to suspend the rule" : ""}` : "", () => wording(d.text, 3)]].filter(Boolean);
+};
+const official = (d) => d.url ? el("p", {}, el("a", { className: "quiet", href: d.url, target: "_blank", rel: "noopener" }, "The Council’s official minutes")) : null;
+const folded = (d) => el("div", { className: "folds" }, steps(d).map(([name, gist, body], i, all) => el("details", { className: i === all.length - 1 ? "final" : "" }, el("summary", {}, el("strong", {}, name), el("span", { className: "quiet" }, gist)), body())));
+/** Why there is no decision to show. Minutes can take weeks, so an old meeting's are not promised */
+const unheld = (when, what) => Date.now() - new Date(when.slice(0, 10)) < 120 * 864e5 ? `The ${what} will appear here once the Council publishes its minutes.` : `This site doesn’t have the ${what} from this meeting.`;
+/** What a debate decided, whole, or on its own page folded away after what came of it */
+const decision = (d, fold, when) => {
+  if (!d) return el("p", { className: "pending" }, unheld(when, "decision"));
+  const head = el("h2", {}, "What was decided"), said = result(d), line = said ? el("p", { className: "result" }, marked(said)) : "";
+  if (!said && !d.votes.length) return el("section", {}, head, wording(d.text), official(d));
+  return fold ? el("section", {}, el("details", { className: "fold" }, el("summary", {}, head, line), folded(d), official(d))) : el("section", {}, head, line, folded(d), official(d));
+};
+
+let closing = false, address = "";                 // address: the moment on show, as Back would put an older one in the bar
+/** After a decision's panel shuts: takes its step out of the history, and holds the page where it is */
+const keep = (stepped) => {
+  const settle = () => { history.replaceState(null, "", address || location.pathname); setTimeout(() => { closing = false; }, 100); };
+  closing = true;
+  if (!stepped) return settle();
+  addEventListener("popstate", settle, { once: true });
+  history.back();
+};
+
+/** A decision's line in the list: what became of the proposal, with the vote as tiny bars. It opens its steps in place or, on a phone, the whole decision under the video, which plays on */
+function verdict(d, stage, mover) {
+  const label = () => el("span", { className: "quiet" }, simply(d) ? marked(simply(d), /noted/i) : "What was decided"), minute = () => d.url ? el("a", { className: "quiet", href: d.url, target: "_blank", rel: "noopener" }, "The Council’s official minutes") : null;
+  const first = d.text[0] || "", all = d.text.join(" "), last = d.votes.at(-1)?.filter((r) => !/^abst/i.test(r.side)).sort((a, b) => b.n - a.n);
+  if (!last && !d.line && all.length < 170) return el("div", { className: "verdict" }, label(), all.length > 15 ? el("p", {}, all) : null, minute());   // a stub such as "To …" says nothing
+  const { won } = d, from = d.moved?.[0].by || mover, how = became(d);
+  const line = d.line || { amended: "Amended, then approved", same: "Approved as first proposed", replaced: `Replaced by ${won?.by}’s proposal`, changed: `Amended as ${won?.by} proposed`, instead: `${won?.by}’s proposal approved instead`, kept: "Rejected" }[how]
+    || (won ? `${won.by}’s proposal approved` : last ? "Decided by a vote" : first.replace(/[:;]$/, ""));
+  const bars = last && el("span", { className: "tiny" }, last.map((r) => {
+    const bar = el("span", { className: "amount" });
+    bar.style.width = `${(r.n / last[0].n) * 100}%`;
+    return el("span", {}, el("span", { className: "unseen" }, `${sideName(d, r.side)}: `), el("span", {}, bar), el("b", {}, String(r.n)));
+  }));
+  const open = el("button", { className: "cover", ariaExpanded: "false", ariaLabel: `What was decided: ${how === "kept" && !d.line ? result(d) : line}` });
+  const box = el("div", { className: won || last ? "gist told" : "gist", onclick: () => {
+    if (!matchMedia("(max-width: 60rem) and (orientation: portrait), (max-width: 40rem)").matches) {
+      const shut = box.nextSibling;
+      open.ariaExpanded = String(!shut);
+      if (shut) shut.remove(); else box.after(el("div", { className: "opened" }, folded(d), official(d)));
+      return;
+    }
+    const all = decision(d), close = el("button", { onclick: () => panel.close() }, "Close"), away = () => { closing = true; stepped = false; panel.close(); };   // closing: before the change of address is noticed
+    let stepped = true;                             // Back closes this rather than leaving the meeting
+    history.pushState({ panel: true }, "", location.href);
+    addEventListener("popstate", away);
+    const panel = el("dialog", { className: "panel", tabIndex: -1, ariaLabel: "What was decided", onclose: () => { panel.remove(); removeEventListener("popstate", away); keep(stepped); document.documentElement.classList.remove("held"); open.focus({ preventScroll: true }); },
+      onkeydown: (e) => { if (e.key === "Escape") panel.close(); } }, el("div", { className: "top" }, all.querySelector("h2"), close), all);
+    panel.style.top = `${stage().getBoundingClientRect().bottom}px`;
+    document.documentElement.classList.add("held");
+    stage().after(panel);
+    panel.show();
+    panel.focus();                                  // not showModal: the video's buttons still work
+  } }, open, el("span", {}, how && from ? el("span", { className: "quiet" }, how === "kept" ? `Proposal to suspend a council rule, ${kept(d)}` : `${from}’s proposal`) : label(), el("strong", {}, marked(line))), bars || "");
+  return el("div", { className: "verdict" }, box);
+}
+
+const otherDebates = (m) => el("section", { className: "others" }, el("h2", {}, m.others.length ? "More debates from this meeting" : "The rest of this meeting"),
+  el("ul", {}, m.others.map((o) => el("li", {}, el("a", { href: `../${o.path}/` }, el("span", { className: "faces" }, o.who.slice(0, 3).map((w) => face({ ...w, photo: m.faces.includes(w.slug) }))), el("strong", {}, o.name), el("span", { className: "quiet" }, `${o.count} councillors spoke`)))),
+    el("li", { className: "all-of-it" }, el("a", { href: "../" }, el("strong", {}, "Watch the whole meeting")))));
+
+/** The row on at this second. For a short remark not on show: the speaker before it, or the item's first */
+function rowAt(rows, t) {
+  const row = rows.findLast((r) => r.s <= t);
+  if (!row?.row?.hidden) return row;
+  const shown = rows.filter((r) => r.box === row.box && !r.row.hidden);
+  return shown.findLast((r) => r.s <= t) || shown[0];
+}
+
+/** A meeting, or one debate from it on a page of its own: then the player runs from its first speech to its last */
 async function meeting() {
-  const m = await get("./meeting.json");
+  const m = await get("./meeting.json"), one = m.debate ? m.items[0] : null, from = one ? one.sp[0][1] : 0, to = one ? one.end : m.secs;
   const video = el("video", { playsInline: true, preload: "metadata" });
   if (m.pic) video.poster = "picture.jpg";
   // Safari and recent Chrome play the stream, which starts anywhere at once; others get the whole-file version
   const file = (m.hd || m.sd).replace("vod-edge-01", "dl-edge-01").replace(/\/chunklist\.m3u8$/, "");
   video.append(el("source", { src: "video.m3u8", type: "application/vnd.apple.mpegurl" }), el("source", { src: file, type: "video/mp4" }));
   const label = el("button", { className: "topic", onclick: () => {      // to this speech in the running order
-    const node = lit.row && !lit.row.hidden ? lit.row : lit.li;
-    if (order.scrollHeight > order.clientHeight + 4) scrollIn(node);
-    else scrollTo({ top: scrollY + node.getBoundingClientRect().top - video.offsetHeight - 8, behavior: calm() ? "auto" : "smooth" });
+    scrollIn(lit.row && !lit.row.hidden ? lit.row : lit.li);
     lit.node.focus({ preventScroll: true });
   } });
-  const note = el("p", { className: "quiet" }), speaker = el("div", { ariaLive: "polite" }), papers = el("div");
-  const now = el("div", { className: "now", hidden: true }, el("h2", {}, label), note, speaker, papers);
-  const showNow = ({ it, p }) => {                  // what's being discussed, who's speaking and the papers
-    const { title, by, from } = parts(it.text), origin = it.plan ? "" : from;
+  const note = el("p", { className: "quiet" }), speaker = el("div", { ariaLive: "polite" }, el("span", { className: "quiet about-it" }, "Press play or choose a speech"));
+  const now = el("div", { className: "now", hidden: true }, one ? null : [el("h2", {}, label), note]);
+  const showNow = ({ it, p }) => {                  // what's being discussed and who's speaking; the motion and papers are in the list
+    const { title, from } = parts(it.text), origin = it.plan ? "" : from;
     label.textContent = title;
-    note.replaceChildren(byline(it), by && origin ? ". " : "", origin);
-    note.hidden = !by && !origin;
-    papers.replaceChildren(papersFor(it) || "");
-    if (p === undefined) return speaker.replaceChildren();
+    note.textContent = origin;
+    note.hidden = !origin;
+    const topic = () => el("span", { className: "quiet about-it" }, title);      // on a phone, the line under the video says what it's about
+    if (p === undefined) return speaker.replaceChildren(el("div", { className: "speaker about-it" }, el("span", {}, el("strong", {}, title))));
     const [name, role] = m.people[p], slug = m.who[p];
-    const text = el("span", {}, el("strong", {}, name), role ? el("span", { className: "quiet" }, role) : null);
-    speaker.replaceChildren(slug ? el("a", { className: "speaker", href: `${root}councillors/${slug}/` }, face({ name: name.replace(/^(?:Cllr|Councillor)\.? /, ""), slug, photo: m.faces.includes(slug) }), text)
+    const text = el("span", {}, el("strong", {}, name), role ? el("span", { className: "quiet role" }, role) : null, topic());
+    speaker.replaceChildren(slug ? el("a", { className: "speaker", href: `${root}councillors/${slug}/` }, portrait(m, name, slug), text)
       : el("div", { className: "speaker" }, text));
   };
   const official = `https://edinburgh.public-i.tv/core/portal/webcast_interactive/${m.id}`;
-  const outcome = el("details", { className: "outcome fold", hidden: true, open: matchMedia("(min-width: 60.01rem)").matches });
-  const showOutcome = (d) => {                      // the minute's own words
-    outcome.hidden = !d;
-    if (!d) return outcome.replaceChildren();
-    const text = el("div", { className: "minute" }, d.text.map((t) => el("p", {}, t)));
-    outcome.replaceChildren(...[el("summary", {}, el("h2", {}, "What was decided")), text,
-      d.text.length > 4 ? el("button", { className: "plain", onclick: (e) => { text.classList.add("all"); e.currentTarget.remove(); } }, "Show it all") : null,
-      ...d.votes.map((v, i) => el("div", { className: "vote" }, el("h3", {}, d.votes.length > 1 ? `Vote ${i + 1}` : "Vote"),
-        v.map((r) => r.names ? el("details", {}, el("summary", {}, el("span", {}, r.side), el("b", {}, String(r.n))), el("p", { className: "quiet" }, r.names))
-          : el("div", { className: "side" }, el("span", {}, r.side), el("b", {}, String(r.n)))))),
-      d.url ? el("p", {}, el("a", { className: "quiet", href: d.url, target: "_blank", rel: "noopener" }, "The Council’s minute")) : null].filter(Boolean));
-  };
   Object.assign(document.getElementById("official"), { href: official, textContent: "This meeting’s official webcast" });
   const date = day(m.when, { day: "numeric", month: "long", year: "numeric" });
   const send = async (words, s) => {                // the phone's own share sheet, or a copied link
     menu.hidden = true;
     share.setAttribute("aria-expanded", "false");
     const url = new URL(location.pathname, location.origin);
-    if (s) url.searchParams.set("t", s);
+    if (s) url.hash = `t=${s}`;
     if (navigator.share && matchMedia("(pointer: coarse)").matches) return navigator.share({ title: words, text: words, url: url.href }).catch(() => {});
     try { await navigator.clipboard.writeText(url.href); share.textContent = "Link copied"; }
     catch { prompt("Copy this link", url.href); }
     setTimeout(() => { share.textContent = "Share"; }, 2000);
   };
   const choices = () => {                           // from what's playing now: the speech, the debate, the meeting
-    const whole = ["Whole meeting", `${m.title}, ${date}`, `${m.title}, ${date}`, 0];
+    const whole = one ? ["This debate", m.debate, `${m.debate}, ${m.title}, ${date}`, 0] : ["Whole meeting", `${m.title}, ${date}`, `${m.title}, ${date}`, 0];
     if (!lit) return [whole];
     const { it, p, s } = lit, topic = subject(it.text), name = p === undefined ? "" : m.people[p][0];
     return [name ? ["This speech", name, `${name} on ${topic}`, s] : null,
-      [new Set(it.sp.map(([x]) => x)).size > 1 ? "This debate" : "This item", topic, `${topic}, ${m.title}, ${date}`, it.s], whole].filter(Boolean);
+      one ? null : [new Set(it.sp.map(([x]) => x)).size > 1 ? "This debate" : "This item", topic, `${topic}, ${m.title}, ${date}`, it.s], whole].filter(Boolean);
   };
   const menu = el("div", { className: "menu", id: "share-menu", hidden: true });
   const share = el("button", { ariaExpanded: "false", onclick: () => {
@@ -434,91 +783,178 @@ async function meeting() {
   sharing.addEventListener("keydown", (e) => { if (e.key === "Escape" && !menu.hidden) { shut(); share.focus(); } });
   sharing.addEventListener("focusout", (e) => { if (e.relatedTarget && !sharing.contains(e.relatedTarget)) shut(); });
 
-  let heading = null;                               // a jump still on its way
+  let heading = null, over = false;                 // heading: a jump still on its way; over: a debate has reached its end
   const ready = new Promise((done) => (video.readyState ? done() : video.addEventListener("loadedmetadata", done, { once: true })));
   const go = async (s, play) => {
-    history.replaceState(null, "", s ? `?t=${s}` : location.pathname);
+    // some phones share the canonical address instead of the one in the bar, which would lose the time. Search engines never get here with a #
+    if (play || placed()) document.querySelector("link[rel=canonical]")?.remove();
+    address = location.pathname + (s > from ? `#t=${s}` : "");
+    history.replaceState(history.state, "", address);
     if (play) video.play().catch(() => {});         // inside the tap, or phones refuse
-    heading = s;
+    heading = s; over = false;
     follow();                                       // marked at once, without waiting for the video
     screen.draw();
     await ready;
     if (heading === s) video.currentTime = s;
   };
-  const screen = player(video, m.secs, () => heading ?? video.currentTime, async (s) => {
-    heading = s;
+  const screen = player(video, m.secs, () => Math.min(to, Math.max(from, heading ?? (video.currentTime || from))), async (s) => {
+    heading = s; over = false;
     video.removeAttribute("poster");
     follow();
     screen.draw();
     await ready;
     if (heading === s) video.currentTime = s;
+  }, one ? [from, to] : undefined, one ? undefined : (way) => {
+    const t = heading ?? video.currentTime, shown = rows.filter((x) => !x.row?.hidden), n = shown.findLastIndex((x) => x.s <= t + 0.5);
+    const next = shown[way > 0 ? n + 1 : n >= 0 && t - shown[n].s > 5 ? n : n - 1];   // back goes to the start of this speech first
+    if (next) go(next.s, !video.paused);
   });
+  screen.name(one ? one.sp.map(([p, s]) => [s, m.people[p][0]]) : m.items.filter((it) => it.sp.length).map((it) => [it.s, parts(it.text).title]).sort((a, b) => a[0] - b[0]));
 
-  const rows = [], groups = [];
+  const rows = [], groups = [], kept = new Set();
+  let owed = null;                                  // on a phone, the item to open once they come back to the current speech
   const order = el("ol", { className: "order" }, m.items.map((it, i) => {
-    const [no] = numbered(it.text), { title, by } = parts(it.text), apart = !it.sp.length && motionOf(it), end = m.items[i + 1]?.s ?? m.secs;
-    const head = [el("span", { className: "no" }, no), el("span", { className: "title" }, title, by && !apart ? el("span", { className: "by" }, byline(it)) : "", it.decided ? el("span", { className: "tag" }, it.decided.votes.length ? "Vote" : "Decided") : ""), el("span", { className: "quiet" }, lasts(Math.max(1, end - it.s)))];
-    const papers = papersFor(it);
-    const li = el("li");
-    if (!it.sp.length) {
-      const b = el("button", { className: "item", onclick: () => go(it.s, true) }, head);
-      rows.push({ s: it.s, e: end, node: b, li, it });
-      li.append(b, apart ? el("p", { className: "by apart" }, byline(it)) : "", papers || "");   // a link can't sit inside a button
-      return li;
+    const made = orderItem(m, it, m.items[i + 1]?.s ?? to, go, Boolean(one));
+    rows.push(...made.rows);
+    if (made.box) {
+      groups.push(made.box);
+      const name = made.box.firstChild, by = name.querySelector(".by");
+      if (by) name.after(el("p", { className: "by apart under" }, byline(it)));   // on a phone the open name stays in view, so who moved it goes below
+      name.addEventListener("click", (e) => {       // what someone opens themselves stays open
+        if (e.target.closest("a")) return;
+        if (made.box.open) kept.delete(made.box); else kept.add(made.box);
+        if (made.box === owed) owed = null;
+      });
     }
-    const box = el("details", {}, el("summary", { className: "item" }, head));
-    const short = [];
-    const list = el("ul", {}, it.sp.map(([p, s, d]) => {
-      const [name, role] = m.people[p];
-      const b = el("button", { onclick: () => go(s, true) }, el("span", { className: "time" }, clock(s)),
-        el("span", {}, el("strong", {}, name), role ? el("span", { className: "quiet" }, ` ${role}`) : ""), el("span", { className: "quiet" }, lasts(d)));
-      const row = el("li", {}, b);
-      if (d < 10) { row.hidden = true; short.push(row); }
-      rows.push({ s, e: s + d, node: b, li, box, row, it, p });
-      return row;
-    }));
-    if (short.length === it.sp.length) short.splice(0).forEach((r) => { r.hidden = false; });
-    if (short.length) list.append(el("li", {}, el("button", { className: "all", onclick: (e) => { short.forEach((r) => { r.hidden = false; }); e.currentTarget.parentElement.remove(); } }, "Show short remarks")));
-    groups.push(box);
-    box.append(papers || "", list);
-    li.append(box);
-    return li;
+    if (it.decided && !one) {                       // each decision is in the list, under its item's name
+      const line = verdict(it.decided, () => stage, parts(it.text).by.replace(/^.*? by /, ""));
+      if (made.box) made.box.querySelector("ul").before(line); else made.li.append(line);
+    }
+    return made.li;
   }));
+
+  const heads = [...record?.querySelectorAll("h3") || []];
+  for (const it of m.items) {                       // under the player, each decision opens with what came of it, then the minutes' own words
+    const said = it.decided && result(it.decided), head = said && heads.find((h) => h.textContent === parts(it.text).title);
+    if (head) heads.splice(heads.indexOf(head), 1)[0].after(el("p", { className: "result" }, marked(said)));
+  }
 
   let lit = null;
   const follow = () => {
-    const t = (heading ?? video.currentTime) + 0.5;
-    let row = rows.findLast((r) => r.s <= t);
-    if (row?.row?.hidden) {                         // a short remark not on show: stay with the speaker before it, or go to the item's first
-      const shown = rows.filter((r) => r.box === row.box && !r.row.hidden);
-      row = shown.findLast((r) => r.s <= t) || shown[0];
-    }
+    const t = (heading ?? (video.currentTime || from)) + 0.5;
+    const row = rowAt(rows, t);
     if (!row || row === lit) return;
     lit?.node.removeAttribute("aria-current");
-    if (lit?.li !== row.li) { order.querySelector(".on")?.classList.remove("on"); row.li.classList.add("on"); showOutcome(row.it.decided); }
-    if (row.box && lit?.box !== row.box) groups.forEach((g) => { g.open = g === row.box; });
+    if (lit?.li !== row.li) { order.querySelector(".on")?.classList.remove("on"); row.li.classList.add("on"); }
+    if (phone.matches) {
+      if (lit?.li !== row.li) { if (away && heading === null) owed = row.box || null; else unfold(row); }
+      else if (heading !== null) unfold(row);
+    } else if (row.box && lit?.box !== row.box) groups.forEach((g) => { g.open = g === row.box; });
     row.node.setAttribute("aria-current", "true");
     showNow(row);
-    now.hidden = false;
-    scrollIn(row.row && !row.row.hidden ? row.row : row.li, !lit);
+    now.hidden = Boolean(one);
+    const first = !lit;
     lit = row;
+    if (heading !== null) away = false;
+    if (one && first && row.s === from && phone.matches) return;   // a debate opens at the top, with its name in view
+    if (phone.matches ? !away && (heading !== null || Date.now() - browsed > 1500) : heading !== null || Date.now() - browsed > 8000) scrollIn(spot(), first);
+    else if (phone.matches) look();
   };
-  const scrollIn = (node, first) => {                      // only the running order moves, and only where it scrolls by itself
-    if (order.scrollHeight > order.clientHeight + 4) order.scrollTo({ top: order.scrollTop + node.getBoundingClientRect().top - order.getBoundingClientRect().top - order.clientHeight / 4, behavior: first || calm() ? "auto" : "smooth" });
+  // on a phone the whole page scrolls, and it follows the speech until someone scrolls the speech out of sight
+  let away = false, moving = 0;                     // moving: until when the page is scrolling by itself
+  /** Opens this item and folds the one it followed, unless someone opened that themselves. What's on screen holds still. */
+  const unfold = ({ box, li }) => {
+    const was = li.getBoundingClientRect().top;
+    groups.forEach((g) => { if (g !== box && !kept.has(g)) g.open = false; });
+    if (box) box.open = true;
+    owed = null;
+    scrollBy({ top: li.getBoundingClientRect().top - was, behavior: "instant" });
   };
-  video.addEventListener("timeupdate", follow);
+  const under = (node) => { const g = node.closest("details[open]"); return stage.offsetHeight + (g && g !== node ? g.firstChild.offsetHeight : 0); };   // the foot of what stays at the top
+  const gone = (node) => { const r = node.getBoundingClientRect(); return r.bottom < under(node) + 8 || r.top > innerHeight - 40; };
+  let reading = null;                               // what's on screen while they are away from the current speech
+  const spot = () => lit.row?.checkVisibility() ? lit.row : lit.li;
+  const look = () => {
+    if (!phone.matches || !lit) { back.hidden = true; return; }
+    if (Date.now() < moving) return;
+    const node = spot(), r = node.getBoundingClientRect(), up = r.bottom < under(node) + 8;
+    away = Boolean(owed) || gone(node);
+    reading = away ? document.elementFromPoint(innerWidth / 2, stage.offsetHeight + 90)?.closest(".order li") : null;
+    back.hidden = !away;
+    back.classList.toggle("up", up);
+  };
+  const home = () => {                              // back to the current speech, with its item open
+    away = false;
+    unfold(lit);
+    scrollIn(spot());
+  };
+  let browsed = 0;                                  // when someone last moved the list themselves: it waits a moment before following again
+  for (const name of ["wheel", "touchmove"]) order.addEventListener(name, () => { browsed = Date.now(); }, { passive: true });
+  for (const name of ["wheel", "touchmove"]) addEventListener(name, () => { browsed = Date.now(); moving = 0; }, { passive: true });
+  addEventListener("scroll", look, { passive: true });
+  const scrollIn = (node, first) => {               // only the running order moves, clear of the item's name, which stays at the top on a phone
+    if (phone.matches) {
+      back.hidden = true;
+      const quick = first || calm();
+      moving = Date.now() + (quick ? 100 : 1200);
+      setTimeout(() => {                            // a tap, such as Play straight after a jump, stops the scroll on a phone: go there at once instead
+        if (!quick && moving && lit && spot() === node && gone(node)) scrollIn(node, true); else look();
+      }, quick ? 150 : 1250);
+      const top = under(node), card = !node.previousElementSibling && node.parentElement.previousElementSibling;   // an item's first speech leaves room for the decision above it
+      const lead = card && card.matches(".verdict") ? Math.min(card.offsetHeight + 24, (innerHeight - top) * .6) : Math.min(110, (innerHeight - top) / 4);
+      return scrollTo({ top: scrollY + node.getBoundingClientRect().top - top - lead, behavior: quick ? "auto" : "smooth" });
+    }
+    const card = !node.previousElementSibling && node.closest("details")?.querySelector(".verdict");   // an item's first speech leaves room for the decision above it
+    const clear = Math.min(Math.max(order.clientHeight / 4, (node.closest("details")?.firstChild.offsetHeight || 0) + (card?.offsetHeight ? card.offsetHeight + 24 : 8)), order.clientHeight - node.offsetHeight - 8);
+    if (order.scrollHeight > order.clientHeight + 4) order.scrollTo({ top: order.scrollTop + node.getBoundingClientRect().top - order.getBoundingClientRect().top - clear, behavior: first || calm() ? "auto" : "smooth" });
+  };
+  video.addEventListener("timeupdate", () => {
+    follow();
+    if (one && heading === null && !over && video.currentTime >= to) { over = true; video.pause(); }
+  });
   video.addEventListener("seeked", () => { heading = null; follow(); });
   video.lastElementChild.addEventListener("error", () => {
     screen.box.replaceWith(el("p", { className: "sorry" }, "This video won’t play here. ", el("a", { href: official }, "Watch the official webcast")));
   });
 
-  main.append(el("div", { className: m.items.length ? "watch" : "watch alone" },
-    el("div", { className: "stage" }, screen.box),
-    el("div", { className: "about" }, el("div", { className: "bar" }, el("div", {}, el("h1", {}, m.title), el("p", { className: "quiet" }, day(m.when, { weekday: "long", day: "numeric", month: "long", year: "numeric" }))), sharing),
-      now, outcome),
-    m.items.length ? order : null));
-  const start = Math.min(Math.max(0, parseInt(query.get("t"), 10) || 0), Math.max(0, m.secs - 1));
-  if (start) { video.removeAttribute("poster"); go(start, false); }
+  const phone = matchMedia("(max-width: 60rem) and (orientation: portrait), (max-width: 40rem)"), side = matchMedia("(max-height: 30rem)");   // the same as in style.css
+  const back = el("button", { className: "back", hidden: true, onclick: home }, "Back to current speech");
+  const strip = el("div", { className: "strip" }), stage = el("div", { className: "stage" }, screen.box, strip, back);
+  const bar = el("div", { className: "bar" }, el("div", {}, el("h1", {}, m.debate || m.title), one ? origins(m, one, date) : el("p", { className: "quiet" }, day(m.when, { weekday: "long", day: "numeric", month: "long", year: "numeric" })),
+    one || !m.items.length || m.items.some((it) => it.decided) ? "" : el("p", { className: "quiet" }, unheld(m.when, "decisions"))));
+  const arrange = () => {                           // under the video on a phone, who is speaking and Share stay in view
+    if (!phone.matches) document.querySelector(".panel")?.close();
+    if (phone.matches || side.matches) strip.append(speaker, sharing); else { speaker.remove(); bar.append(sharing); }   // elsewhere the list shows who it is, with their picture
+    if (lit) scrollIn(away && reading || spot(), true);
+  };
+  main.append(el("div", { className: m.items.length ? "watch" : "watch alone" }, stage,
+    el("div", { className: "about" }, bar, now, one ? el("div", { className: "after" }, decision(one.decided, true, m.when)) : ""),   // on a phone, above the list
+    m.items.length ? order : null, one ? el("div", { className: "below after" }, otherDebates(m)) : el("div", { className: "below" }, record || "")));   // anything new under the video goes in .below: the list stays beside .watch only, and its grid has three rows
+  const fit = () => order.style.setProperty("--above", `${Math.max(0, order.parentElement?.getBoundingClientRect().top || 0)}px`);   // the list reaches the foot of the screen, with the site's header on show or not
+  addEventListener("scroll", fit, { passive: true });
+  addEventListener("resize", fit);
+  fit();
+  new ResizeObserver(() => order.style.setProperty("--stage", `${stage.offsetHeight}px`)).observe(stage);
+  arrange();
+  side.addEventListener("change", arrange);
+  let across = innerWidth, upright = phone.matches;
+  addEventListener("resize", () => {                  // the phone was turned: keep the place
+    if (innerWidth === across) return;
+    across = innerWidth;
+    moving = Date.now() + 1000;                     // the turn scrolls the page itself, which mustn't change what they were reading
+    requestAnimationFrame(() => {
+      if (upright && !phone.matches) scrollBy(0, stage.getBoundingClientRect().top);   // on its side the list scrolls, so the page goes back to the video
+      upright = phone.matches;
+      arrange();
+    });
+  });
+  if (placed()) history.scrollRestoration = "manual";   // the page goes to the speech itself
+  const open = (at) => {
+    const t = m.items.find((it) => it.s === at && it.sp.length)?.sp[0][1] ?? at;   // a link to an item opens at its first speech, or the item before would still be lit
+    const s = !one ? Math.min(t, Math.max(0, m.secs - 1)) : t >= from && t < to ? t : from; if (s) { video.removeAttribute("poster"); go(s, false); }
+  };
+  open(placed() || parseInt(query.get("t"), 10) || 0);   // search engines link to a moment with ?t=
+  addEventListener("hashchange", () => { if (!closing) open(placed()); });  // a link to another moment, pasted while this meeting is open
 }
 
 // ---- start ----
@@ -550,8 +986,8 @@ find.addEventListener("click", () => {
       const index = await get("index.json"), q = (query.get("q") || "").trim().slice(0, 100);
       box.value = q;
       if (q) document.title = `${q} | ${document.title}`;
-      main.append(...(q ? results(index, q) : listing(index)).filter(Boolean));
-    } else await { meeting, councillor, councillors, missing }[kind]();
+      main.append(...(q ? results(index, q, await around(q)) : listing(index)).filter(Boolean));
+    } else await { meeting, debate: meeting, councillor, councillors, missing }[kind]();
   } catch (e) {
     console.error(e);
     failed();

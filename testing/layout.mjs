@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 const base = process.argv[2] || "http://127.0.0.1:8790/", out = process.argv[3];
 const chrome = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const sizes = [[320, 568], [375, 812], [430, 932], [667, 375], [844, 390], [768, 1024], [834, 1194], [1024, 768], [1180, 820], [1280, 720], [1440, 900], [1920, 1080], [2560, 1440]];
-const pages = { home: "", search: "?q=housing", nothing: "?q=zzzz", meeting: "meetings/2026-12-10-full-council/?t=7995", minuted: process.env.MINUTED || "meetings/2026-10-29-full-council/?t=7587", bare: "meetings/2026-12-18-licensing-board/", councillors: "councillors/", ward: "councillors/?ward=leith", councillor: "councillors/lesley-macinnes/", leader: "councillors/jane-meagher/", missing: "404.html" };
+const sizes = [[320, 568], [375, 812], [430, 932], [667, 375], [844, 390], [768, 1024], [834, 1194], [885, 700], [1024, 768], [1180, 820], [1280, 720], [1440, 900], [1920, 1080], [2560, 1440]];
+const pages = { home: "", search: "?q=housing", nothing: "?q=zzzz", meeting: "meetings/2026-12-10-full-council/#t=7995", minuted: process.env.MINUTED || "meetings/2026-10-29-full-council/#t=7587", bare: "meetings/2026-12-18-licensing-board/", debate: "meetings/2026-12-10-full-council/summerhall/", councillors: "councillors/", ward: "councillors/?ward=leith", place: "councillors/?find=marchmont", councillor: "councillors/lesley-macinnes/", leader: "councillors/jane-meagher/", missing: "404.html" };
 
 const check = `(async()=>{
   for(let i=0;i<60&&!document.querySelector('main h1');i++)await new Promise(r=>setTimeout(r,50));
@@ -19,7 +19,7 @@ const check = `(async()=>{
   if(document.documentElement.scrollWidth>W)bad.push('page scrolls sideways by '+(document.documentElement.scrollWidth-W));
   for(const e of document.querySelectorAll('body *')){if(!seen(e))continue;const r=e.getBoundingClientRect();
     if(!e.closest('.debates,.unseen')&&(r.right>W+1||r.left<-1))bad.push('off the side: '+name(e));
-    if(e.scrollWidth>e.clientWidth+2&&getComputedStyle(e).overflowX==='hidden'&&!e.matches('.still,.face,.unseen,input,select'))bad.push('cut off: '+name(e));}
+    if(e.scrollWidth>e.clientWidth+2&&getComputedStyle(e).overflowX==='hidden'&&!e.matches('.still,.face,.unseen,.about-it,input,select'))bad.push('cut off: '+name(e));}
   for(const e of document.querySelectorAll('a,button,select,input,summary')){if(!seen(e))continue;const r=e.getBoundingClientRect();
     if(r.height<24||r.width<24)bad.push('small target '+Math.round(r.width)+'x'+Math.round(r.height)+': '+name(e));}
   if(document.querySelectorAll('h1').length!==1)bad.push('h1 count '+document.querySelectorAll('h1').length);
@@ -28,7 +28,20 @@ const check = `(async()=>{
     if(!v.readyState)bad.push('video not ready');
     const c=document.querySelector('.order [aria-current]'),o=document.querySelector('.order');
     if(o&&!c)bad.push('nothing lit');
-    if(o&&o.scrollHeight>o.clientHeight+4&&c){const a=c.getBoundingClientRect();if(a.top<0||a.bottom>H)bad.push('lit speech out of view')}}
+    if(o&&c&&(o.scrollHeight>o.clientHeight+4||location.hash)){const a=c.getBoundingClientRect();if(a.top<0||a.bottom>H)bad.push('lit speech out of view');
+      if(document.querySelector('.back')?.checkVisibility())bad.push('opens away from the speech it links to')}}
+  const list=document.querySelector('.order');       // beside the video, the list fills the screen however far the page is scrolled, and nothing runs under it
+  if(list&&getComputedStyle(list).position==='sticky'){
+    document.querySelectorAll('.record,.after .fold,.folds details').forEach(d=>d.open=true);
+    if(!matchMedia('(max-width: 60rem) and (orientation: portrait), (max-width: 40rem)').matches) document.querySelector('.on .gist .cover[aria-expanded=false]')?.click();
+    const others=[...document.querySelectorAll('main *')].filter(e=>!list.contains(e)&&!e.contains(list)&&seen(e));
+    for(const part of [0,.5,1]){scrollTo(0,part*(document.documentElement.scrollHeight-H));
+      const foot=Math.min(H,document.querySelector('footer').getBoundingClientRect().top);
+      for(let i=0;i<20&&list.getBoundingClientRect().bottom<foot-2;i++)await new Promise(r=>setTimeout(r,50));   // its height follows the scroll a moment later
+      const l=list.getBoundingClientRect();
+      if(l.bottom<foot-2)bad.push('list stops short of the foot of the screen');
+      if(l.top>Math.max(0,document.querySelector('header').getBoundingClientRect().bottom)+2)bad.push('gap above the list');
+      for(const e of others){const r=e.getBoundingClientRect();if(r.right>l.left+1&&r.left<l.right-1&&r.bottom>0&&r.top<H){bad.push('runs under the list: '+name(e));break}}}}
   return [...new Set(bad)]})()`;
 
 const dir = mkdtempSync(join(tmpdir(), "layout-"));

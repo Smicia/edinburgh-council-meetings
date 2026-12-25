@@ -47,17 +47,57 @@ def read(fetch, mid):
     """[{num, title, url, text, votes}] for each item with a decision."""
     out = []
     for it in ask(fetch, "GetMeeting", lMeetingId=mid).iter("agendaitem"):
-        d, aid = decided(it.findtext("minutesnonemptyhtmlbody")), text(it, "agendaitemid")
+        minute, aid = it.findtext("minutesnonemptyhtmlbody"), text(it, "agendaitemid")
+        d = decided(minute)
         if d:
             out.append({"num": text(it, "fulldisplaynumberformat").rstrip("."), "title": text(it, "agendaitemtitle"),
-                        "url": f"{BASE}mgAi.aspx?ID={aid}" if aid.isdigit() else "", **d})
+                        "url": f"{BASE}mgAi.aspx?ID={aid}" if aid.isdigit() else "", **d, **({"moved": m} if (m := moved(minute)) else {})})
     return out
 
 
-def decided(minute):
+def split(minute):
     t = re.sub(r"\s+", " ", html.unescape(minute or ""))
     t = re.sub(r"(?i)<(br|/p|/div|/li|/tr|/h\d)[^>]*>", "\n", t)
-    lines = [x for x in (re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", x))).strip() for x in t.split("\n")) if x]
+    return [x for x in (re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", x))).strip() for x in t.split("\n")) if x]
+
+
+def moved(minute):
+    """What was first proposed, then each amendment, in the minute's words: [{name, by, text, became}]. became: what the
+    minute says happened to an amendment before any vote. None when it isn't set out in the usual way."""
+    out, open_, lines = [], None, split(minute)
+    end = next((n for n, x in enumerate(lines) if re.fullmatch(r"(Voting|Decisions?):?", x, re.I)), len(lines))
+    for x in lines[:end]:
+        if m := re.match(r"The following motion by (?:the )?(Councillor .+?|Lord Provost) was submitted in terms of", x, re.I):
+            open_ = {"name": "original", "by": m[1], "text": []}
+            out.append(open_)
+        elif m := re.fullmatch(r"(Motion|Amendment(?: \d+)?):?", x, re.I):
+            open_ = {"name": m[1].lower(), "by": "", "text": []}
+            out.append(open_)
+        elif open_ is not None and (m := re.match(r"-? ?moved by (?:the )?(.+?),? seconded by ", x, re.I)):
+            open_["by"], open_ = re.sub(r"^(?!Councillor|Lord Provost|Bailie|Depute)", "Councillor ", m[1]), None
+        elif re.match(r"In accordance with Standing Order", x) and re.search(r"accepted|adjusted", x):
+            open_ = None
+            for bit in re.split(r"\. |, and (?=(?:the )?amendments? )|, (?=(?:the )?amendments? \d+ was)| and (?=(?:the )?amendments? \d+ was)", re.sub(r"^In accordance with Standing Order [\d.()]+,? ", "", x), flags=re.I):
+                what, _, to = bit.partition("accepted ")
+                kind = "instead" if "in place of the motion" in to else "joined" if re.search(r"(?:to )?the motion", to, re.I) else to and re.sub(r".*?(amendment \d+).*", r"\1", to, flags=re.I).lower()
+                if not to or re.search(r"\bmotion\b", what, re.I):
+                    continue
+                for n in re.findall(r"\d+", what) or [""]:
+                    for p in out:
+                        if p["name"] == f"amendment {n}".strip() and kind:
+                            p.setdefault("became", []).append(kind)
+        elif open_ is not None:
+            open_["text"].append(x)
+    first = next((p for p in out if p["name"] == "original"), None)
+    motion = next((p for p in out if p["name"] == "motion"), None)
+    if first and motion and motion["by"] == first["by"] and re.match(r"To approve the (?:adjusted )?motion\b", " ".join(motion["text"]), re.I):
+        out.remove(motion)                          # it only says to approve the motion above
+    good = out and all(p["text"] and p["by"] for p in out) and sum(p["name"] == "motion" for p in out) < 2 and out[0]["name"] in ("original", "motion")
+    return out if good else None
+
+
+def decided(minute):
+    lines = split(minute)
     at = [n for n, x in enumerate(lines) if re.fullmatch(r"Decisions?:?", x, re.I)]
     if not at:
         return None
@@ -82,6 +122,12 @@ def decided(minute):
     if any("XXX" in x for x in words):              # a template nobody filled in
         return None
     return {"text": words, "votes": votes} if words else None
+
+
+def outcome(words):
+    """Whose proposal the minute says was approved, and whether it changed first. None when the minute doesn't say: the votes alone are never read as a result."""
+    m = re.match(r"To approve (?:the )?(?:following )?(adjusted )?(motion|amendment(?: \d+)?) by (?:the )?(Councillor [^.,:;]+|Lord Provost)", words[0], re.I)
+    return {"what": m[2].lower(), "changed": bool(m[1]), "by": m[3].strip()} if m else None
 
 
 def sides(rows, named):

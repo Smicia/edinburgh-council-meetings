@@ -1,0 +1,267 @@
+"""Tests static/corrections.json's rules on real saved meetings, then builds whole sites with some: python3 testing/corrections.py"""
+import copy, json, re, shutil, sys, tempfile, unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).parent.parent
+sys.path.insert(0, str(HERE))
+import build, corrections, minutes
+
+OCT, DEC = 1139018, 1154624                          # the Full Councils of 29 October and 10 December 2026
+SUMMER = "7 d) Motion by Councillor Burgess - Summerhall - referral from the Planning Committee"
+raw = lambda i: build.load(HERE / f"data/meetings/{i}.json", {})
+said = lambda i: build.load(HERE / f"data/minutes/{i}.json", {}).get("items") or []
+
+
+def use(*rows):
+    with mock.patch.object(build, "load", lambda p, d: list(rows) if p.name == "corrections.json" else json.loads(p.read_text("utf-8")) if p.exists() else d):
+        return build.fixes(fresh=True)
+
+
+def show(i, *rows, m=None, d=None):
+    f = use(*rows)
+    m, placed = f.meeting(m or raw(i), said(i) if d is None else d)
+    return m, placed, f.state
+
+
+def names(m, text):
+    return [(m["people"][p][0], s, d) for it in m["items"] if it["text"] == text for p, s, d in it["sp"]]
+
+
+class Speeches(unittest.TestCase):
+    fix = {"id": "a", "kind": "speech", "meeting": DEC, "at": 9714, "was": "Cllr Tim Pogson"}
+
+    def test_another_speaker(self):
+        m, _, state = show(DEC, {**self.fix, "now": "Hal Osler"})
+        self.assertIn(("Cllr Hal Osler", 9714, 82), names(m, SUMMER))
+        self.assertEqual(state, {"a": "fits"})
+        self.assertEqual(raw(DEC), json.loads((HERE / f"data/meetings/{DEC}.json").read_text()))
+
+    def test_someone_new_to_the_meeting(self):
+        there = {n for n, _ in raw(DEC)["people"]}
+        new = next(p for p in build.councillors_now().values() if f"Cllr {p['name']}" not in there)
+        m, _, state = show(DEC, {**self.fix, "now": new["name"]})
+        self.assertIn([f"Cllr {new['name']}", new["party"]], m["people"])
+        self.assertEqual(state["a"], "fits")
+
+    def test_times(self):
+        m, _, _ = show(DEC, {**self.fix, "start": 9720, "end": 9790})
+        self.assertIn(("Cllr Tim Pogson", 9720, 70), names(m, SUMMER))
+
+    def test_the_council_changed_its_record(self):
+        m = raw(DEC)
+        who = next(i for i, (n, _) in enumerate(m["people"]) if n == "Cllr Joanna Mowat")
+        next(sp for it in m["items"] for sp in it["sp"] if sp[1] == 9714)[0] = who
+        out, _, state = show(DEC, {**self.fix, "now": "Hal Osler"}, m=m)
+        self.assertIn(("Cllr Joanna Mowat", 9714, 82), names(out, SUMMER))
+        self.assertEqual(state["a"], "changed")
+        self.assertEqual(show(DEC, {**self.fix, "now": "Joanna Mowat"}, m=m)[2]["a"], "agrees")
+
+    def test_hidden_stays_hidden_and_unnamed(self):
+        hide = {"id": "a", "kind": "speech", "meeting": DEC, "at": 9714, "secs": 82, "hide": True}
+        m, _, state = show(DEC, hide)
+        self.assertNotIn(9714, [s for _, s, _ in names(m, SUMMER)])
+        self.assertEqual(state["a"], "fits")
+        moved = raw(DEC)
+        next(sp for it in moved["items"] for sp in it["sp"] if sp[1] == 9714)[1] = 9712    # just past the Lord Provost's one second at 9713
+        m, _, state = show(DEC, hide, m=moved)
+        self.assertEqual(state["a"], "loose")
+        self.assertNotIn(9712, [s for _, s, _ in names(m, SUMMER)])
+        self.assertIn(9713, [s for _, s, _ in names(m, SUMMER)])
+        only = raw(DEC)                              # someone whose one speech is hidden is not named at all
+        p = next(p for p, n in build.Counter(sp[0] for it in only["items"] for sp in it["sp"]).items() if n == 1)
+        (at, secs), name = next(sp[1:] for it in only["items"] for sp in it["sp"] if sp[0] == p), only["people"][p][0]
+        m, _, _ = show(DEC, {**hide, "at": at, "secs": secs})
+        self.assertNotIn(name, json.dumps(m, ensure_ascii=False))
+        self.assertEqual([n for t in m["items"] for n in names(m, t["text"]) if n[0] == "Cllr Steve Burgess"], [n for t in only["items"] for n in names(only, t["text"]) if n[0] == "Cllr Steve Burgess"])
+
+    def test_not_there(self):
+        self.assertEqual(show(DEC, {**self.fix, "at": 9715, "now": "Hal Osler"})[2]["a"], "missing")
+        self.assertEqual(show(DEC, {**self.fix, "now": "Nobody Atall"})[2]["a"], "missing")
+
+
+class Items(unittest.TestCase):
+    fix = {"id": "a", "kind": "item", "meeting": DEC, "at": 9620, "was": SUMMER}
+
+    def test_title_keeps_its_decision(self):
+        before = show(DEC)[1]
+        m, placed, state = show(DEC, {**self.fix, "title": "Summerhall’s future"})
+        self.assertEqual(placed.get("Summerhall’s future"), before.get(SUMMER))
+        self.assertNotIn(SUMMER, [it["text"] for it in m["items"]])
+        self.assertNotIn("source", json.dumps([list(it) for it in m["items"]]))
+        self.assertEqual(state["a"], "fits")
+
+    def test_start_takes_its_speeches(self):
+        m, _, _ = show(DEC, {**self.fix, "start": 9700})
+        self.assertNotIn(9633, [s for _, s, _ in names(m, SUMMER)])
+        self.assertEqual(sum(len(it["sp"]) for it in m["items"]), sum(len(it["sp"]) for it in raw(DEC)["items"]))
+        self.assertEqual(show(DEC, {**self.fix, "start": 20000})[2]["a"], "changed")
+
+    def test_hidden(self):
+        n = [it["text"] for it in raw(DEC)["items"] if it["s"] == 9620].index(SUMMER)
+        m, placed, _ = show(DEC, {"id": "a", "kind": "item", "meeting": DEC, "at": 9620, "hide": True, "nth": n})
+        self.assertNotIn(SUMMER, [it["text"] for it in m["items"]])
+        before = show(DEC)[1]
+        self.assertEqual({t: d["url"] for t, d in placed.items()}, {t: d["url"] for t, d in before.items() if t != SUMMER})   # its minute doesn't land on another item
+
+
+class Decisions(unittest.TestCase):
+    """Four decisions of 29 October are on no item, among them the North Edinburgh Childcare vote."""
+
+    def setUp(self):
+        _, placed, _ = show(OCT)
+        self.vote = next(d for d in said(OCT) if "North Edinburgh Childcare Closure" in d["title"])
+        self.num, self.placed = corrections.number(self.vote["url"]), placed
+        self.assertFalse(any(d["url"] == self.vote["url"] for d in placed.values()))
+        self.free = next(it["text"] for it in raw(OCT)["items"] if it["text"] not in placed and it["sp"])
+
+    def test_put_on_an_item(self):
+        fix = {"id": "a", "kind": "decision", "meeting": OCT, "minute": self.num, "item": self.free, "was": None}
+        _, placed, state = show(OCT, fix)
+        self.assertEqual(placed[self.free], self.vote)
+        self.assertEqual({t: d for t, d in placed.items() if t != self.free}, self.placed)
+        self.assertEqual(state["a"], "fits")
+        self.assertEqual(show(OCT, {**fix, "line": "Agreed by 48 votes to 10"})[1][self.free]["line"], "Agreed by 48 votes to 10")
+        self.assertEqual(show(OCT, {**fix, "was": "Something else"})[2]["a"], "changed")
+
+    def test_taken_off(self):
+        t, d = next(iter(self.placed.items()))
+        n = corrections.number(d["url"])
+        self.assertNotIn(t, show(OCT, {"id": "a", "kind": "decision", "meeting": OCT, "minute": n, "item": None})[1])
+        self.assertEqual(show(OCT, {"id": "a", "kind": "decision", "meeting": OCT, "minute": n, "item": t, "was": t})[2]["a"], "agrees")
+
+    def test_new_item_with_it(self):
+        it = max(raw(OCT)["items"], key=lambda it: len(it["sp"]))
+        at = it["sp"][len(it["sp"]) // 2][1]
+        m, placed, state = show(OCT, {"id": "a", "kind": "split", "meeting": OCT, "inside": it["text"], "at": at, "title": "North Edinburgh Childcare", "minute": self.num})
+        self.assertEqual(placed["North Edinburgh Childcare"], self.vote)
+        self.assertEqual(len(names(m, it["text"])) + len(names(m, "North Edinburgh Childcare")), len(names(raw(OCT), it["text"])))
+        self.assertTrue(all(s >= at for _, s, _ in names(m, "North Edinburgh Childcare")))
+        self.assertEqual(state["a"], "fits")
+
+
+class Names(unittest.TestCase):
+    def test_misspelt_in_the_minutes(self):
+        _, placed, state = show(OCT, {"id": "a", "kind": "name", "was": "Elliot", "now": "Ruth Elliott"})
+        self.assertEqual(state["a"], "fits")
+        names_ = " ".join(r["names"] for d in placed.values() for v in d["votes"] for r in v)
+        self.assertIn("Elliott", names_)
+        self.assertIsNone(re.search(r"\bElliot\b", names_))
+        self.assertEqual([d["text"] for d in placed.values()], [d["text"] for d in show(OCT)[1].values()])           # the minute's own words are never touched
+        self.assertEqual([r["n"] for d in placed.values() for v in d["votes"] for r in v], [r["n"] for d in show(OCT)[1].values() for v in d["votes"] for r in v])
+
+    def test_double_name(self):
+        _, placed, _ = show(OCT, {"id": "a", "kind": "name", "was": "McNeese-Meechan", "now": "Amy McNeese-Mechan"})
+        text = json.dumps([d["votes"] for d in placed.values()], ensure_ascii=False)
+        self.assertIn("McNeese-Mechan", text)
+        self.assertNotIn("Meechan", text)
+
+    def test_a_real_councillors_name_is_left(self):
+        self.assertEqual(show(OCT, {"id": "a", "kind": "name", "was": "Lang", "now": "Ruth Elliott"})[2]["a"], "changed")
+
+    def test_details(self):
+        f = use({"id": "a", "kind": "councillor", "councillor": 115, "was": {"party": "Scottish Liberal Democrats"}, "now": {"party": "Independent"}})
+        self.assertEqual(build.councillors_now()["kevin lang"]["party"], "Independent")
+        self.assertEqual(f.state["a"], "fits")
+        f = use({"id": "a", "kind": "councillor", "councillor": 115, "was": {"party": "Scottish Labour"}, "now": {"party": "Independent"}})
+        self.assertEqual((build.councillors_now()["kevin lang"]["party"], f.state["a"]), ("Scottish Liberal Democrats", "changed"))
+
+
+class File(unittest.TestCase):
+    def test_the_one_in_use(self):
+        self.assertEqual(corrections.faults(json.loads((HERE / "static/corrections.json").read_text())), [])
+
+    def test_hidden_things_are_never_described(self):
+        for extra in ({"was": "Someone"}, {"title": "x"}):
+            self.assertTrue(corrections.faults([{"id": "a", "kind": "item", "meeting": 1, "at": 1, "hide": True, **extra}]))
+        self.assertTrue(corrections.faults([{"id": "a", "kind": "decision", "meeting": 1, "minute": 1, "item": None, "was": "x"}]))
+
+    def test_nothing_unknown(self):
+        good = {"id": "a", "kind": "name", "was": "x", "now": "y"}
+        self.assertEqual(corrections.faults([good]), [])
+        for bad in ({**good, "reason": "because"}, {**good, "kind": "other"}, {**good, "now": 3}, "x", {**good, "id": ""}):
+            self.assertTrue(corrections.faults([bad]))
+        self.assertTrue(corrections.faults([good, good]))
+        with self.assertRaises(ValueError):
+            corrections.Corrections([{**good, "reason": "because"}], build.person_key, minutes.place)
+
+    def test_a_meeting_that_isnt_there(self):
+        f = use({"id": "a", "kind": "speech", "meeting": 5, "at": 5, "secs": 5, "hide": True})
+        self.assertEqual(f.wrong(), ["a"])
+
+
+class Sites(unittest.TestCase):
+    """Whole builds, in a throwaway copy."""
+
+    def make(self, rows, leaders={}):
+        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(HERE / "static", d / "static")
+        (d / "static/corrections.json").write_text(json.dumps(rows))
+        if leaders:
+            (d / "static/leaders.json").write_text(json.dumps({**json.loads((HERE / "static/leaders.json").read_text()), **leaders}))
+        with mock.patch.multiple(build, STATIC=d / "static", SITE=d / "site"), mock.patch("builtins.print"):
+            self.fixes = build.fixes(fresh=True)
+            build.pages("https://example.test/")
+        return d / "site"
+
+    def front(self, *debates, **more):
+        top = build.latest_full_council()["id"]
+        return {"id": "f", "kind": "front", "council": top, "debates": list(debates), **more}
+
+    def test_one_of_each(self):
+        child = next(d for d in said(OCT) if "North Edinburgh Childcare Closure" in d["title"])
+        it = max(raw(OCT)["items"], key=lambda it: len(it["sp"]))
+        only = raw(DEC)
+        p = next(p for p, n in build.Counter(sp[0] for x in only["items"] for sp in x["sp"]).items() if n == 1)
+        (at, secs), name = next(sp[1:] for x in only["items"] for sp in x["sp"] if sp[0] == p), only["people"][p][0]
+        site = self.make([
+            {"id": "a", "kind": "speech", "meeting": DEC, "at": 9714, "was": "Cllr Tim Pogson", "now": "Hal Osler"},
+            {"id": "b", "kind": "speech", "meeting": DEC, "at": at, "secs": secs, "hide": True},
+            {"id": "c", "kind": "item", "meeting": DEC, "at": 9620, "was": SUMMER, "title": "Summerhall’s future"},
+            {"id": "d", "kind": "split", "meeting": OCT, "inside": it["text"], "at": it["sp"][len(it["sp"]) // 2][1], "title": "North Edinburgh Childcare", "minute": corrections.number(child["url"])},
+            {"id": "e", "kind": "name", "was": "Elliot", "now": "Ruth Elliott"},
+            {"id": "g", "kind": "councillor", "councillor": 115, "was": {"name": "Kevin Lang"}, "now": {"name": "Kevin Langley"}},
+        ], {"depute": "Mandy Watt", "provost": {"was": "Robert Aldridge", "now": "Hal Osler"}})
+        self.assertEqual(self.fixes.wrong(), [])
+        self.assertFalse((site / "corrections.json").exists())
+        index = json.loads((site / "index.json").read_text())
+        titles = [t for m in index["meetings"] for t, _, _ in m["items"]]
+        self.assertIn("Summerhall’s future", titles)
+        self.assertNotIn(SUMMER, titles)
+        self.assertIn("North Edinburgh Childcare", titles)
+        meeting = json.loads((site / "meetings/2026-12-10-full-council/meeting.json").read_text())
+        self.assertNotIn(name, [n for n, _ in meeting["people"]])
+        self.assertTrue((site / "councillors/kevin-langley/index.html").exists())
+        self.assertTrue((site / "faces/kevin-langley.jpg").exists())
+        self.assertIn('"../../councillors/kevin-langley/"', (site / "councillors/kevin-lang/index.html").read_text())     # old links still work
+        new = next(p.name for p in (site / "meetings/2026-12-10-full-council").iterdir() if p.is_dir() and p.name.startswith("summerhall-s"))
+        self.assertIn(f"/{new}/", (site / "meetings/2026-12-10-full-council/summerhall/index.html").read_text())
+        self.assertNotIn("/councillors/kevin-lang/", (site / "sitemap.xml").read_text())
+        posts = json.loads((site / "posts.json").read_text())
+        self.assertEqual((posts["depute"], posts["provost"]), ("mandy-watt", "hal-osler"))
+        self.assertTrue(posts["posts"]["kevin-langley"]["chairs"] or posts["posts"]["kevin-langley"]["sits"])
+
+    def test_front_page(self):
+        usual = json.loads((self.make([]) / "index.json").read_text())["front"]
+        self.assertNotIn("chosen", usual)
+        top = build.latest_full_council()
+        house = next(m for m, _ in build.all_meetings() if any(it["text"].endswith("Closure of North Edinburgh Childcare") or "Closure of North Edinburgh Childcare" in it["text"] for it in m["items"]))
+        it = next(it for it in house["items"] if "Closure of North Edinburgh Childcare" in it["text"])
+        picked = {"meeting": house["id"], "at": it["s"], "item": it["text"], "title": "Childcare closure", "line": "Councillors questioned the closure"}
+        front = json.loads((self.make([self.front(picked, {"meeting": DEC, "at": 9620, "item": SUMMER, "speakers": ["Hal Osler", "Steve Burgess"]})]) / "index.json").read_text())
+        leads, people = front["front"]["leads"], front["people"]
+        self.assertEqual((len(leads), leads[0]["id"], leads[0]["title"], front["front"]["chosen"]), (5, house["id"], "Childcare closure", 1))
+        self.assertEqual([people[p]["name"] for p, _, _ in leads[1]["who"]], ["Hal Osler", "Steve Burgess"])
+        items = [(x.get("id", top["id"]), x["item"]) for x in leads]
+        self.assertEqual(len(set(items)), 5)
+        self.assertEqual(self.fixes.wrong(), [])
+        for ended in (self.front(picked, until="2026-01-01"), {**self.front(picked), "council": OCT}):
+            self.assertEqual(json.loads((self.make([ended]) / "index.json").read_text())["front"], usual)
+            self.assertEqual((self.fixes.state["f"], self.fixes.wrong()), ("ended", []))
+        gone = json.loads((self.make([self.front({**picked, "item": "No such debate"})]) / "index.json").read_text())["front"]
+        self.assertEqual([x["item"] for x in gone["leads"]], [x["item"] for x in usual["leads"]])
+        self.assertEqual(self.fixes.wrong(), ["f"])
+
+
+if __name__ == "__main__":
+    unittest.main()
