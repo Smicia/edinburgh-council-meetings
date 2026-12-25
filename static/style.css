@@ -316,6 +316,8 @@ a.speaker:hover strong { text-decoration: underline; }
 @media (max-width: 60rem) and (orientation: portrait), (max-width: 40rem) {
   .watch, .watch.alone { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
   .stage { position: sticky; top: 0; z-index: 3; grid-template-columns: minmax(0, 1fr); }
+  :root:has(.order) { overflow-anchor: none; }   /* app.js keeps the place when items fold; the browser doing it too sent the page to the wrong end */
+  .strip { min-height: 4.25rem; }          /* room for a name on two lines, so the list doesn't shift from one speaker to the next */
   .back:not([hidden]) { position: absolute; top: calc(100% + .6rem); left: 50%; translate: -50%; display: block; min-height: 2.75rem; padding: .3rem 1.2rem; border: 0; border-radius: 1.4rem; background: var(--madder); color: #fff; font-weight: 600; white-space: nowrap; box-shadow: 0 3px 12px rgb(0 0 0 / .3); }
   .back::after { content: " ↓"; } .back.up::after { content: " ↑"; }
   .about .bar h1 { font-size: 1.5rem; }

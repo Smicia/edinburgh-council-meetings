@@ -849,7 +849,10 @@ async function meeting() {
     if (phone.matches) {
       if (lit?.li !== row.li) { if (away && heading === null) owed = row.box || null; else unfold(row); }
       else if (heading !== null) unfold(row);
-    } else if (row.box && lit?.box !== row.box) groups.forEach((g) => { g.open = g === row.box; });
+    } else if (row.box && lit?.box !== row.box) {
+      const r = order.getBoundingClientRect(), seen = heading === null && Date.now() - browsed <= 8000 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest(".order li");
+      still(seen || row.li, () => groups.forEach((g) => { g.open = g === row.box; }));   // while they look elsewhere, what they're reading holds still
+    }
     row.node.setAttribute("aria-current", "true");
     showNow(row);
     now.hidden = Boolean(one);
@@ -862,13 +865,19 @@ async function meeting() {
   };
   // on a phone the whole page scrolls, and it follows the speech until someone scrolls the speech out of sight
   let away = false, moving = 0;                     // moving: until when the page is scrolling by itself
+  /** Items above fold or open without moving this one on screen */
+  const still = (li, change) => {
+    const was = li.getBoundingClientRect().top;
+    change();
+    if (li.checkVisibility()) (phone.matches ? window : order).scrollBy({ top: li.getBoundingClientRect().top - was, behavior: "instant" });
+  };
   /** Opens this item and folds the one it followed, unless someone opened that themselves. What's on screen holds still. */
   const unfold = ({ box, li }) => {
-    const was = li.getBoundingClientRect().top;
-    groups.forEach((g) => { if (g !== box && !kept.has(g)) g.open = false; });
-    if (box) box.open = true;
+    still(li, () => {
+      groups.forEach((g) => { if (g !== box && !kept.has(g)) g.open = false; });
+      if (box) box.open = true;
+    });
     owed = null;
-    scrollBy({ top: li.getBoundingClientRect().top - was, behavior: "instant" });
   };
   const under = (node) => { const g = node.closest("details[open]"); return stage.offsetHeight + (g && g !== node ? g.firstChild.offsetHeight : 0); };   // the foot of what stays at the top
   const gone = (node) => { const r = node.getBoundingClientRect(); return r.bottom < under(node) + 8 || r.top > innerHeight - 40; };
