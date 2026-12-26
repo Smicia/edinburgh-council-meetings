@@ -971,7 +971,7 @@ def pages(address):
     if top:
         picked, usual = chosen_debates(top), debates(top, roster)
         leads = [shown(top, *x) for x in picked or [(top, i, lead, best, {}) for i, lead, best in usual]]
-        front = {"id": top["id"], "leads": leads, **({"chosen": 1} if picked else {})} if leads else None
+        front = {"id": top["id"], "leads": leads} if leads else None
     write(SITE / "index.json", {"people": people, "meetings": index, "front": front, "since": SINCE})
     for k, p in roster.items():                      # current councillors get a page even before they've spoken
         if k not in seen:

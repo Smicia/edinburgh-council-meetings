@@ -223,7 +223,6 @@ function chamber({ people, meetings, front }) {
   return el("section", { className: "chamber" },
     el("div", { className: "top" }, el("h1", { className: "unseen" }, "What councillors debated"),
       away ? null : el("p", { className: "what" }, el("strong", {}, "Full Council"), " is when all of Edinburgh’s councillors meet to debate the city’s biggest issues, question the Council Leader and make major decisions, including the yearly budget."),
-      front.chosen ? el("p", { className: "chosen quiet" }, "Debates chosen by the editor") : null,
       away ? null : watch(top)),
     debates({ people, meetings }, top, front.leads),
     earlier.length ? el("p", { className: "earlier" }, "Earlier Full Council meetings:", earlier.map((x) => el("a", { href: `${root}meetings/${x.path}/` }, day(x.when, { day: "numeric", month: "long", year: "numeric" })))) : null);

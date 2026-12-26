@@ -262,14 +262,13 @@ class Sites(unittest.TestCase):
 
     def test_front_page(self):
         usual = json.loads((self.make([]) / "index.json").read_text())["front"]
-        self.assertNotIn("chosen", usual)
         top = build.latest_full_council()
         house = next(m for m, _ in build.all_meetings() if any(it["text"].endswith("Closure of North Edinburgh Childcare") or "Closure of North Edinburgh Childcare" in it["text"] for it in m["items"]))
         it = next(it for it in house["items"] if "Closure of North Edinburgh Childcare" in it["text"])
         picked = {"meeting": house["id"], "at": it["s"], "item": it["text"], "title": "Childcare closure", "line": "Councillors questioned the closure"}
         front = json.loads((self.make([self.front(picked, {"meeting": DEC, "at": 9620, "item": SUMMER, "speakers": ["Hal Osler", "Steve Burgess"]})]) / "index.json").read_text())
         leads, people = front["front"]["leads"], front["people"]
-        self.assertEqual((len(leads), leads[0]["id"], leads[0]["title"], front["front"]["chosen"]), (5, house["id"], "Childcare closure", 1))
+        self.assertEqual((len(leads), leads[0]["id"], leads[0]["title"]), (5, house["id"], "Childcare closure"))
         self.assertEqual([people[p]["name"] for p, _, _ in leads[1]["who"]], ["Hal Osler", "Steve Burgess"])
         items = [(x.get("id", top["id"]), x["item"]) for x in leads]
         self.assertEqual(len(set(items)), 5)

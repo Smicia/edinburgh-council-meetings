@@ -95,7 +95,7 @@ select { width: 22rem; max-width: 100%; padding: .5rem 2.4rem .5rem .8rem; borde
 .chamber .go { flex: none; }
 .debates { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 1.6rem 1.25rem; margin-top: 1.4rem; }   /* the same columns as .grid */
 @media (min-width: 40.01rem) { .debates.led { grid-template-columns: 1fr 1fr; } .led > li:first-child { grid-column: 1 / -1; } }   /* Home's five: the first is large */
-.debates > li { min-width: 0; } .debates > li > p { margin: .3rem 0 0; } .chamber .chosen { margin: 0; }
+.debates > li { min-width: 0; } .debates > li > p { margin: .3rem 0 0; }
 @media (min-width: 60.01rem) { .debates.led { grid-template-columns: 2fr 1fr 1fr; } .led > li:first-child { grid-area: span 2 / auto; } .led > li:first-child .still { aspect-ratio: 4 / 3; } }
 .lead { display: block; text-decoration: none; }
 .lead .still { display: block; border-bottom: 4px solid var(--lamp); }
