@@ -1,3 +1,8 @@
 [
-{"id": "c2", "kind": "name", "was": "McNeese-Meechan", "now": "Amy McNeese-Mechan"}
+{"id": "c2", "kind": "name", "was": "McNeese-Meechan", "now": "Amy McNeese-Mechan"},
+{"id": "c3", "kind": "front", "council": 1154624, "debates": [{"meeting": 1154624, "at": 9620, "item": "7 d) Motion by Councillor Burgess - Summerhall - referral from the Planning Committee"}, {"meeting": 1154624, "at": 12349, "item": "8 a) By Councillor Nols-McVey - AI Bubble - Lothian Pension Fund"}, {"meeting": 1154624, "at": 13873, "item": "8 b) By Councillor Mattos Coelho - Contractor Van Parking — Protecting Pavement Access for People"}, {"meeting": 1154624, "at": 7633, "item": "7 b) Governance Documentation - Update December 2026"}, {"meeting": 1154624, "at": 4351, "item": "5. Leader's Report", "speakers": ["Jane Meagher", "Lesley Macinnes", "Chas Booth"]}]},
+{"id": "c4", "kind": "name", "was": "Elliot", "now": "Ruth Elliott"},
+{"id": "c5", "kind": "name", "was": "Cuthber", "now": "Neil Cuthbert"},
+{"id": "c6", "kind": "name", "was": "Lesley Marion Cameron", "now": "Lezley Marion Cameron"},
+{"id": "c7", "kind": "name", "was": "McNeese Mechan", "now": "Amy McNeese-Mechan"}
 ]
