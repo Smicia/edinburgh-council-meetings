@@ -375,6 +375,8 @@ def check_corrections():
     all_meetings()
     latest = latest_full_council()
     chosen_debates(latest)
+    notice()
+    fixes().intro()
     return fixes().wrong()
 
 
@@ -542,17 +544,29 @@ def latest_meetings():
     return latest
 
 
+def notice():
+    """The notice across the top of the front page, or ""."""
+    return fixes().notice(date.today().isoformat())
+
+
+def chosen_page(top):
+    """The front page's correction, or None for the usual page."""
+    return fixes().front(top["id"], date.today().isoformat()) if top else None
+
+
 def chosen_debates(top):
-    """The front page's debates picked by hand, as [(meeting, item, lead speech, speeches, what was picked)], or None for the usual ones.
-    One that can't be found gives its place to the next of the usual ones."""
-    pick = fixes().front(top["id"], date.today().isoformat()) if top else None
+    """The front page's debates picked by hand, all from one meeting, as [(meeting, item, lead speech, speeches, what was picked)], or None for the usual ones.
+    One that can't be found gives its place to that meeting's next longest."""
+    pick = chosen_page(top)
     if not pick:
         return None
-    roster, out, used, taken = councillors_now(), [], set(), set()
+    raw = load(DATA / "meetings" / f"{pick['debates'][0]['meeting']}.json", None)
+    if not raw:
+        fixes().says(pick, "missing")
+        return None
+    m, roster, out, used, taken = corrected(raw)[0], councillors_now(), [], set(), set()
+    items = joined(m["items"], anywhere=True)
     for d in pick["debates"]:
-        raw = load(DATA / "meetings" / f"{d['meeting']}.json", None)
-        m = corrected(raw)[0] if raw else {"items": []}
-        items = joined(m["items"], anywhere=True)
         i = next((i for i, it in enumerate(items) if it["text"] == d["item"]), None)
         best = longest(m, items[i], roster) if i is not None else {}
         asked = [person_key(n) for n in d.get("speakers", [])]
@@ -563,11 +577,10 @@ def chosen_debates(top):
             lead = next((k for k in rest if k not in used), rest[0])
             order = [k for k in asked if k in best] or [lead, *(k for k in rest if k != lead)]
             used.add(order[0])
-            taken.add((m["id"], items[i]["text"]))
+            taken.add(i)
             out.append((m, i, best[order[0]], [best[k] for k in order[:5]], d))
-    items = joined(top["items"], anywhere=True)
-    out += [(top, i, lead, best, {}) for i, lead, best in debates(top, roster) if (top["id"], items[i]["text"]) not in taken]
-    return out[:5]
+    out += [(m, i, lead, best, {}) for i, lead, best in debates(m, roster) if i not in taken]
+    return out[:5] or None
 
 
 def longest(m, it, roster):
@@ -968,19 +981,22 @@ def pages(address):
     for p in people:
         p["photo"] = has_face(p["slug"])
 
-    def shown(top, m, i, lead, best, asked):         # one main debate as the pages use it, with its still beside its meeting
+    def shown(m, i, lead, best, asked):         # one main debate as the pages use it, with its still beside its meeting
         still = DATA / "front" / f"{m['id']}-{lead[1]}.jpg"
         if still.exists():
             shutil.copy(still, SITE / "meetings" / paths[m["id"]] / f"{lead[1]}.jpg")
         return {"item": i, "start": min(t for _, t, _ in joined(m["items"], anywhere=True)[i]["sp"]), "still": f"{lead[1]}.jpg" if still.exists() else "picture.jpg",
-                "who": [[order.index(person_key(m["people"][p][0])), t, d] for p, t, d in best], **({"id": m["id"]} if m["id"] != top["id"] else {}), **{k: asked[k] for k in ("title", "line") if k in asked}}
+                "who": [[order.index(person_key(m["people"][p][0])), t, d] for p, t, d in best], **{k: asked[k] for k in ("title", "line") if k in asked}}
 
     front, top = None, latest_full_council()
     if top:
         picked, usual = chosen_debates(top), debates(top, roster)
-        leads = [shown(top, *x) for x in picked or [(top, i, lead, best, {}) for i, lead, best in usual]]
-        front = {"id": top["id"], "leads": leads} if leads else None
-    write(SITE / "index.json", {"people": people, "meetings": index, "front": front, "since": SINCE})
+        leads = [shown(*x) for x in picked or [(top, i, lead, best, {}) for i, lead, best in usual]]
+        on, lasting = picked[0][0] if picked else top, fixes().intro()
+        intro = lasting if on["title"] == top["title"] else chosen_page(top).get("intro")
+        front = {"id": on["id"], "leads": leads, **({"intro": intro} if intro else {})} if leads else None
+    note = notice()
+    write(SITE / "index.json", {"people": people, "meetings": index, "front": front, **({"notice": note} if note else {}), "since": SINCE})
     for k, p in roster.items():                      # current councillors get a page even before they've spoken
         if k not in seen:
             people.append({"slug": slug(k), **p, "photo": has_face(slug(k))})
@@ -1051,7 +1067,7 @@ def pages(address):
         place, last = "committees/" + slug(re.sub("[’']", "", name.lower())), newest.get(name)    # as committeePage() in app.js
         seated = [(p, next((r for r, c in sits[p["slug"]]["chairs"] if c == name), "")) for p in people if p["slug"] in sits and name in [*sits[p["slug"]]["sits"], *(c for _, c in sits[p["slug"]]["chairs"])]]
         held_here = [m for m in meetings if m["title"] == name]
-        write(SITE / place / "committee.json", {"name": name, "leads": [shown(last, last, *x, {}) for x in debates(last, roster, 4)] if last else [], **({"convener": outside[name]} if name in outside else {})})
+        write(SITE / place / "committee.json", {"name": name, "leads": [shown(last, *x, {}) for x in debates(last, roster, 4)] if last else [], **({"convener": outside[name]} if name in outside else {})})
         page(place, "committee", headed(name), f"The Edinburgh councillors on {name}" + (", its latest meeting and those before." if last else "."), "../../", card("home"), "",
              f"<h1>{esc(name)}</h1>" + (f"<p>Convener: {esc(outside[name])}</p>" if name in outside else "") + ("<h2>Edinburgh councillors</h2>" + listed(link(f"../../councillors/{p['slug']}/", p["name"]) + (f", {role}" if role else "") for p, role in seated) if seated else "")
              + ("<h2>Meetings</h2>" + listed(link(f"../../meetings/{paths[m['id']]}/", date(m["when"])) for m in held_here) if held_here else ""),

@@ -9,6 +9,8 @@ NEAR = 30                                            # seconds: how far a hidden
 WRONG = ("loose", "changed", "missing")              # states that need a person to look; "agrees" and "ended" only need tidying away
 TEXT, WHOLE, TRUE = (lambda v: isinstance(v, str) and v.strip() != ""), (lambda v: type(v) is int and v >= 0), (lambda v: v is True)
 MAYBE = lambda v: v is None or TEXT(v)
+DAY = lambda v: TEXT(v) and bool(re.fullmatch(r"\d{4}-\d\d-\d\d", v))
+RICH = lambda v: TEXT(v) and len(v) <= 600 and "\n" not in v and "](" not in re.sub(r"\]\(https://[^\s()]+\)", "", v)     # one paragraph, with **bold**, __italics__ and [links](https://…); app.js draws it
 FIELDS = {                                           # what each kind must have, then what it may have
     "speech": ({"meeting": WHOLE, "at": WHOLE}, {"was": TEXT, "now": TEXT, "start": WHOLE, "end": WHOLE, "hide": TRUE, "secs": WHOLE}),
     "item": ({"meeting": WHOLE, "at": WHOLE}, {"was": TEXT, "title": TEXT, "start": WHOLE, "hide": TRUE, "nth": WHOLE}),
@@ -16,11 +18,13 @@ FIELDS = {                                           # what each kind must have,
     "decision": ({"meeting": WHOLE, "minute": WHOLE, "item": MAYBE}, {"was": MAYBE, "line": TEXT}),
     "name": ({"was": TEXT, "now": TEXT}, {}),
     "councillor": ({"councillor": WHOLE, "was": lambda v: details(v), "now": lambda v: details(v)}, {}),
-    "front": ({"council": WHOLE, "debates": lambda v: isinstance(v, list) and 1 <= len(v) <= 5 and all(map(debate, v))}, {"until": lambda v: TEXT(v) and bool(re.fullmatch(r"\d{4}-\d\d-\d\d", v))}),
+    "front": ({"council": WHOLE, "debates": lambda v: isinstance(v, list) and 1 <= len(v) <= 5 and all(map(debate, v))}, {"until": DAY, "intro": RICH}),
+    "notice": ({"text": RICH}, {"until": DAY}),
+    "intro": ({"text": RICH}, {}),                   # Full Council's, kept until changed; another committee's goes with its meeting, in "front"
 }
 details = lambda v: isinstance(v, dict) and bool(v) and set(v) <= {"name", "party", "ward"} and all(map(TEXT, v.values()))
 debate = lambda v: isinstance(v, dict) and {"meeting", "at", "item"} <= set(v) <= {"meeting", "at", "item", "title", "line", "speakers"} and WHOLE(v["meeting"]) and WHOLE(v["at"]) and TEXT(v["item"]) and \
-    all(TEXT(v.get(k, "x")) for k in ("title", "line")) and isinstance(v.get("speakers", []), list) and all(map(TEXT, v.get("speakers", [])))
+    TEXT(v.get("title", "x")) and RICH(v.get("line", "x")) and isinstance(v.get("speakers", []), list) and all(map(TEXT, v.get("speakers", [])))
 
 
 def faults(rows):
@@ -50,6 +54,10 @@ def faults(rows):
             out.append(f"{name}: needs what it was, and a change")
         elif c["kind"] == "councillor" and set(body["was"]) != set(body["now"]):
             out.append(f"{name}: was and now")
+        elif c["kind"] == "front" and len({d["meeting"] for d in body["debates"]}) > 1:
+            out.append(f"{name}: debates from more than one meeting")
+        elif c["kind"] in ("front", "notice", "intro") and any(x["kind"] == c["kind"] for x in rows[:n - 1] if isinstance(x, dict) and "kind" in x):
+            out.append(f"{name}: a second {c['kind']}")
     return out
 
 
@@ -320,4 +328,20 @@ class Corrections:
             else:
                 self.says(c, "fits")
                 out = c
+        return out
+
+    def notice(self, today):
+        """The notice across the top of the front page, or "". It ends by itself after its last day."""
+        out = ""
+        for c in self.of("notice"):
+            self.says(c, "ended" if c.get("until", today) < today else "fits")
+            out = c["text"] if c.get("until", today) >= today else out
+        return out
+
+    def intro(self):
+        """Full Council's introduction on the front page, or "" for the usual one."""
+        out = ""
+        for c in self.of("intro"):
+            self.says(c, "fits")
+            out = c["text"]
         return out

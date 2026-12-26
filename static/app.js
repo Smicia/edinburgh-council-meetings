@@ -197,11 +197,20 @@ const routine = /^(order of business|declarations? of interests?|deputations?|mi
 const talk = (who) => who.reduce((n, [, , d]) => n + d, 0);
 
 const watch = (m) => el("a", { className: "go", href: `${root}meetings/${m.path}/` }, `Watch the ${day(m.when, { day: "numeric", month: "long" })} meeting`);
-/** A meeting's main debates, each with who spoke longest: Full Council on the front page, a committee's latest meeting on its own. Any with an id come from another meeting */
+/** Words written by hand, as page pieces: **bold**, __italics__ and [links](https://…), one inside another. Anything else stays as typed */
+const MARKS = /\*\*(.+?)\*\*|__(.+?)__|\[([^\]]+)\]\((https:\/\/[^\s()]+)\)/;
+function rich(text) {
+  const m = MARKS.exec(text);
+  if (!m) return [text];
+  const [whole, bold, slant, words, href] = m, here = href?.startsWith(new URL(root, location.href).href);
+  return [text.slice(0, m.index), bold ? el("strong", {}, rich(bold)) : slant ? el("em", {}, rich(slant)) : el("a", { href, ...(here ? {} : { target: "_blank", rel: "noopener" }) }, rich(words)), ...rich(text.slice(m.index + whole.length))];
+}
+
+/** A meeting's main debates, each with who spoke longest: the front page's, or a committee's latest meeting on its own */
 function debates({ people, meetings }, top, leads) {
-  const away = leads.some((d) => d.id), led = leads.length === 5;     // only Home has five, and its first is large
-  return el("ul", { className: led ? "debates led" : "debates" }, leads.map(({ id, item, start, still, who, title, line }, n) => {
-    const m = id ? meetings.find((x) => x.id === id) : top, url = `${root}meetings/${m.path}/`;
+  const led = leads.length === 5;     // only Home has five, and its first is large
+  return el("ul", { className: led ? "debates led" : "debates" }, leads.map(({ item, start, still, who, title, line }, n) => {
+    const m = top, url = `${root}meetings/${m.path}/`;
     const [text, from] = m.items[item], end = m.items[item + 1]?.[1] ?? m.secs;     // timed as on the meeting's page, pauses and votes included
     const inside = ([, t]) => t >= from && t < end, mixed = m.items.some(([, , said], i) => i !== item && said.some(inside));
     const length = who.every(inside) && !mixed ? end - from : talk(m.items[item][2]);   // an item taken out of order, or with others taken during it: only how long people spoke
@@ -209,23 +218,22 @@ function debates({ people, meetings }, top, leads) {
       el("a", { className: "lead", href: at(m, start) },
         el("span", { className: "still" }, el("img", { loading: n ? "lazy" : "eager", src: url + still, alt: "", width: 640, height: 360 }), el("span", { className: "length" }, lasts(length))),
         el("strong", {}, title || subject(text))),
-      away ? el("p", { className: "quiet" }, `${m.title}, ${day(m.when, { day: "numeric", month: "long" })}`) : null,
-      line ? el("p", {}, line) : null,
+      line ? el("p", {}, rich(line)) : null,
       el("ul", { className: "speakers" }, who.slice(0, led && !n ? 5 : 3).map(([p, t, d]) => el("li", {}, el("a", { href: at(m, t) }, named([people[p]], people[p].name), el("span", { className: "quiet" }, lasts(d)))))),
       el("a", { className: "whole", href: at(m, start) }, "Full debate"));
   }));
 }
 
-/** The latest Full Council: its longest debates, and the longest speeches in each. Or the debates chosen in static/corrections.json, which can come from other meetings */
+/** The latest Full Council: its longest debates, and the longest speeches in each. Or another meeting's, with an introduction of its own */
 function chamber({ people, meetings, front }) {
-  const top = meetings.find((x) => x.id === front.id), away = front.leads.some((d) => d.id);
+  const top = meetings.find((x) => x.id === front.id), full = top.title === "Full Council";
   const earlier = meetings.filter((x) => x.title === top.title && x.when < top.when).slice(0, 3);
   return el("section", { className: "chamber" },
     el("div", { className: "top" }, el("h1", { className: "unseen" }, "What councillors debated"),
-      away ? null : el("p", { className: "what" }, el("strong", {}, "Full Council"), " is when all of Edinburgh’s councillors meet to debate the city’s biggest issues, question the Council Leader and make major decisions, including the yearly budget."),
-      away ? null : watch(top)),
+      el("p", { className: "what" }, front.intro ? rich(front.intro) : full ? [el("strong", {}, "Full Council"), " is when all of Edinburgh’s councillors meet to debate the city’s biggest issues, question the Council Leader and make major decisions, including the yearly budget."] : [el("strong", {}, top.title), `, ${day(top.when, { day: "numeric", month: "long", year: "numeric" })}`]),
+      watch(top)),
     debates({ people, meetings }, top, front.leads),
-    earlier.length ? el("p", { className: "earlier" }, "Earlier Full Council meetings:", earlier.map((x) => el("a", { href: `${root}meetings/${x.path}/` }, day(x.when, { day: "numeric", month: "long", year: "numeric" })))) : null);
+    earlier.length ? el("p", { className: "earlier" }, `Earlier ${top.title} meetings:`, earlier.map((x) => el("a", { href: `${root}meetings/${x.path}/` }, day(x.when, { day: "numeric", month: "long", year: "numeric" })))) : null);
 }
 
 function card(m, name = m.title, under = day(m.when)) {
@@ -257,6 +265,7 @@ function listing(index) {
     shown = 0; grid.replaceChildren(); draw(12);
   });
   draw(12);
+  if (index.notice) main.before(el("aside", { className: "notice", ariaLabel: "Notice" }, rich(index.notice)));
   return [index.front ? chamber(index) : null, el("div", { className: "bar" }, el(index.front ? "h2" : "h1", {}, "Meetings"), pick), grid, ending(more, index)];
 }
 

@@ -295,16 +295,13 @@ class Sites(unittest.TestCase):
 
     def test_front_page(self):
         usual = json.loads((self.make([]) / "index.json").read_text())["front"]
-        top = build.latest_full_council()
-        house = next(m for m, _ in build.all_meetings() if any(it["text"].endswith("Closure of North Edinburgh Childcare") or "Closure of North Edinburgh Childcare" in it["text"] for it in m["items"]))
-        it = next(it for it in house["items"] if "Closure of North Edinburgh Childcare" in it["text"])
-        picked = {"meeting": house["id"], "at": it["s"], "item": it["text"], "title": "Childcare closure", "line": "Councillors questioned the closure"}
-        front = json.loads((self.make([self.front(picked, {"meeting": DEC, "at": 9620, "item": SUMMER, "speakers": ["Hal Osler", "Steve Burgess"]})]) / "index.json").read_text())
-        leads, people = front["front"]["leads"], front["people"]
-        self.assertEqual((len(leads), leads[0]["id"], leads[0]["title"]), (5, house["id"], "Childcare closure"))
-        self.assertEqual([people[p]["name"] for p, _, _ in leads[1]["who"]], ["Hal Osler", "Steve Burgess"])
-        items = [(x.get("id", top["id"]), x["item"]) for x in leads]
-        self.assertEqual(len(set(items)), 5)
+        picked = {"meeting": DEC, "at": 9620, "item": SUMMER, "title": "Summerhall’s future", "line": "Councillors **disagreed**", "speakers": ["Hal Osler", "Steve Burgess"]}
+        index = json.loads((self.make([self.front(picked), {"id": "i", "kind": "intro", "text": "**Full Council** in brief"}]) / "index.json").read_text())
+        leads = index["front"]["leads"]
+        self.assertEqual(index["front"]["intro"], "**Full Council** in brief")
+        self.assertEqual((len(leads), leads[0]["title"], leads[0]["line"]), (5, "Summerhall’s future", "Councillors **disagreed**"))
+        self.assertEqual([index["people"][p]["name"] for p, _, _ in leads[0]["who"]], ["Hal Osler", "Steve Burgess"])
+        self.assertEqual(len({x["item"] for x in leads}), 5)
         self.assertEqual(self.fixes.wrong(), [])
         for ended in (self.front(picked, until="2026-01-01"), {**self.front(picked), "council": OCT}):
             self.assertEqual(json.loads((self.make([ended]) / "index.json").read_text())["front"], usual)
@@ -312,6 +309,35 @@ class Sites(unittest.TestCase):
         gone = json.loads((self.make([self.front({**picked, "item": "No such debate"})]) / "index.json").read_text())["front"]
         self.assertEqual([x["item"] for x in gone["leads"]], [x["item"] for x in usual["leads"]])
         self.assertEqual(self.fixes.wrong(), ["f"])
+
+    def test_another_meetings_front_page(self):
+        roster = build.councillors_now()
+        m, found = next((m, d) for m, _ in build.all_meetings() if m["title"] != "City of Edinburgh Council" and 0 < len(d := build.debates(m, roster)) < 5)
+        it = build.joined(m["items"], anywhere=True)[found[0][0]]
+        pick = {"meeting": m["id"], "at": it["s"], "item": it["text"]}
+        front = json.loads((self.make([self.front(pick, intro="About [this](https://example.org/)"), {"id": "i", "kind": "intro", "text": "Not here"}]) / "index.json").read_text())["front"]
+        self.assertEqual((front["id"], front["intro"], len(front["leads"])), (m["id"], "About [this](https://example.org/)", len(found)))     # fewer than five: only its own
+        self.assertEqual(self.fixes.wrong(), [])
+        self.assertTrue(corrections.faults([self.front(pick, {"meeting": DEC, "at": 9620, "item": SUMMER})]))       # never two meetings
+        json.loads((self.make([self.front({**pick, "meeting": 5})]) / "index.json").read_text())                     # a meeting that isn't there: the usual page
+        self.assertEqual(self.fixes.wrong(), ["f"])
+
+    def test_full_council_introduction_lasts(self):
+        intro = {"id": "i", "kind": "intro", "text": "**Full Council** in brief"}
+        for rows in ([intro], [intro, self.front({"meeting": DEC, "at": 9620, "item": SUMMER}, until="2026-01-01")]):       # whatever happens to the debates
+            self.assertEqual(json.loads((self.make(rows) / "index.json").read_text())["front"]["intro"], intro["text"])
+            self.assertEqual(self.fixes.wrong(), [])
+        self.assertTrue(corrections.faults([intro, {**intro, "id": "j"}]))
+
+    def test_notice(self):
+        note = {"id": "n", "kind": "notice", "text": "**Some** videos __aren’t__ playing. [More](https://example.org/a_b)"}
+        self.assertEqual(json.loads((self.make([note]) / "index.json").read_text())["notice"], note["text"])
+        self.assertEqual(self.fixes.wrong(), [])
+        self.assertNotIn("notice", json.loads((self.make([{**note, "until": "2026-01-01"}]) / "index.json").read_text()))
+        self.assertEqual((self.fixes.state["n"], self.fixes.wrong()), ("ended", []))
+        for bad in ({"text": ""}, {"text": "a\nb"}, {"text": "[x](javascript:alert(1))"}, {"text": "[x](http://example.org)"}, {"text": "x" * 601}, {"until": "soon"}):
+            self.assertTrue(corrections.faults([{**note, **bad}]))
+        self.assertTrue(corrections.faults([note, {**note, "id": "o"}]))
 
 
 if __name__ == "__main__":
