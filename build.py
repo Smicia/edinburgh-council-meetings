@@ -378,6 +378,12 @@ def check_corrections():
     return fixes().wrong()
 
 
+def depute_decided():
+    """The latest meeting with a decision that seems to change the Depute Leader, by its webcast number, or 0."""
+    said, change = re.compile(r"\b(?:depute|deputy) (?:council )?leader\b", re.I), re.compile(r"appoint|elect|replac|resign|in place of", re.I)
+    return max((int(f.stem) for f in (DATA / "minutes").glob("*.json") for it in load(f, {}).get("items", []) for t in it.get("text", []) if said.search(t) and change.search(t)), default=0)
+
+
 def check_leaders():
     """Says when static/leaders.json needs a look: someone has moved on, or the Council has put out a newer list to compare it with."""
     named, posts, wrong = load(STATIC / "leaders.json", {}), load(DATA / "posts.json", {}).get("posts", {}), []
@@ -390,6 +396,8 @@ def check_leaders():
         wrong.append("the Council’s page now names someone else as Lord Provost, or the councillor named here has left")
     if named.get("depute") and not depute:
         wrong.append(f"{named['depute']} has left the council")
+    if (met := depute_decided()) > named["compared"].get("depute", 0):     # once checked, put the meeting's number there
+        wrong.append(f"a decision at meeting {met} may change the Depute Leader")
     papers = [int(u.rsplit("=", 1)[1]) for f in (DATA / "meetings").glob("*.json") for it in load(f, {})["items"]
               if re.search(r"review of appointments to committees", it["text"], re.I) for t, u in it["papers"] if "Appendices" in t and re.search(r"=\d+$", u)]
     if max(papers, default=0) > named["compared"]["appointments"]:

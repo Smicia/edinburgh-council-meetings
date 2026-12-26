@@ -406,7 +406,7 @@ async function councillors() {
   const most = seats[0].n > current.length / 2;
   const top = (p, role, what) => p ? el("li", {}, el("a", { href: `${root}councillors/${p.slug}/` }, face(p), el("span", {}, el("strong", {}, p.name), el("span", {}, role), el("span", { className: "quiet" }, `${p.party}. ${what}`)))) : null;
   const intro = el("details", { className: "runs fold" }, el("summary", {}, "Who runs the council?"), el("div", { className: "both" }, el("div", {},
-    el("ul", { className: "people" }, top(who(lead.leader), "Council Leader", "Heads the party running the council"), top(who(lead.provost), "Lord Provost", "Chairs Full Council and represents the city"), top(who(lead.depute), "Depute Leader", "Stands in for the Council Leader")),
+    el("ul", { className: "people" }, top(who(lead.leader), "Leader of the Council", "Heads the party running the council"), top(who(lead.provost), "Lord Provost", "Chairs Full Council and represents the city"), top(who(lead.depute), "Depute Leader of the Council", "Stands in for the Council Leader")),
     el("p", {}, most ? `${seats[0].name} has a majority of the ${current.length} seats.` : `Edinburgh has ${current.length} councillors and no party has a majority, so decisions need support from more than one party.`)),
     el("div", {}, el("div", { className: "seats", ariaHidden: "true" }, seats.map((g) => { const s = el("span"); s.style.flexGrow = g.n; s.style.background = g.colour; return s; })),
     el("ul", { className: "groups" }, seats.map((g) => {
@@ -424,24 +424,30 @@ async function councillors() {
   show();
 }
 
+// the Council's executive committees. A councillor's page names their other posts at the top only if they have none here and lead nothing
+const EXECUTIVE = ["Policy and Sustainability", "Culture and Communities", "Education, Children and Families", "Finance and Resources", "Housing, Homelessness and Fair Work", "Transport and Environment"].map((c) => `${c} Committee`);
+
+const convenes = ([role, committee]) => `${role} of the ${committee}`;
+
 async function councillor() {
   const [index, all, lead] = await Promise.all([get("index.json"), get("councillors.json"), posts()]);
   const p = all.find((x) => x.slug === id), n = index.people.findIndex((x) => x.slug === id), post = lead.posts[id];
   const heads = lead.groups.filter((s) => { const x = all.find((y) => y.slug === s); return x && group(x) === group(p); });
-  const roles = [id === lead.leader && "Council Leader", id === lead.provost && "Lord Provost",
+  const chairs = post?.chairs || [], first = [id === lead.leader && "Leader of the Council", id === lead.depute && "Depute Leader of the Council", id === lead.provost && "Lord Provost",
     lead.groups.includes(id) && `${title(group(p), 1)} of the ${short(group(p)).replace(/s$/, "")} group`,
-    ...(post?.chairs || []).map(([r, c]) => `${r}, ${c}`)].filter(Boolean);
+    ...chairs.filter(([, c]) => EXECUTIVE.includes(c)).map(convenes)].filter(Boolean);
+  const roles = first.length ? first : chairs.map(convenes);
   const near = all.filter((x) => x.now && x.ward === p.ward && x.slug !== id).sort(bySurname);
   main.append(el("div", { className: "who" }, p.ward ? el("img", { className: "streets", src: `${root}streets/${wardSlug(p.ward)}.svg`, alt: "", width: 608, height: 190 }) : "", face(p, "face big"), el("div", {}, el("h1", {}, p.name),
     el("p", { className: "quiet" }, p.ward ? el("a", { href: `${root}councillors/?ward=${wardSlug(p.ward)}` }, p.ward) : "", p.ward && p.party ? ", " : "", p.party),
-    roles.length ? el("p", { className: "roles" }, roles.slice(0, id === lead.leader || id === lead.provost ? 1 : 2).join(". ")) : null,
+    roles.length ? el("ul", { className: "roles" }, roles.map((r) => el("li", {}, r))) : null,
     p.now && near.length ? el("p", { className: "quiet" }, "Also representing this ward: ", near.flatMap((x, i) => [i ? ", " : "", link(x)])) : null,
     post ? el("p", {}, el("a", { className: "quiet", href: `https://democracy.edinburgh.gov.uk/mgUserInfo.aspx?UID=${post.id}`, target: "_blank", rel: "noopener" }, "Contact details on the Council’s site")) : null)));
   const seats = post ? post.chairs.length + post.sits.length : 0;
   const places = post ? [...post.chairs, ...post.sits.map((c) => ["", c])].map(([role, c]) => ({ role, c, m: latest(index, c) })).sort((a, b) => !a.m - !b.m) : [];   // those with a meeting to watch come first
   const seat = ({ role, c, m }) => el("li", {}, el("a", { href: committeePage(c) },
     el("span", {}, el("strong", {}, c), role || !m ? el("span", { className: "quiet" }, role ? el("b", {}, role) : "", role && !m ? ". " : "", m ? "" : "No meetings on this site") : "")));
-  if (post && (post.sits.length || roles.length > 2)) main.append(el("details", { className: "sits fold" }, el("summary", {}, `${p.name} is a member of ${seats === 1 ? "1 committee" : `${seats} committees`}`),
+  if (seats) main.append(el("details", { className: "sits fold" }, el("summary", {}, `${p.name} is a member of ${seats === 1 ? "1 committee" : `${seats} committees`}`),
     el("ul", { className: "rows" }, places.map(seat))));
 
   const spoke = index.meetings.map((m) => ({ m, rows: m.items.flatMap(([text, , who]) => who.filter(([x]) => x === n).map(([, t, d]) => [text, t, d])) })).filter((x) => x.rows.length);

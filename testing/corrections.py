@@ -209,6 +209,17 @@ class File(unittest.TestCase):
         self.assertEqual(f.wrong(), ["a"])
 
 
+class Leaders(unittest.TestCase):
+    def test_a_new_depute_leader(self):
+        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (d / "minutes").mkdir()
+        with mock.patch.object(build, "DATA", d):
+            for text, found in (("To thank the Depute Leader for the update.", 0), ("To appoint Councillor Osler to the Pensions Committee.", 0),
+                                ("To appoint Councillor Osler as Deputy Council Leader.", 7), ("To appoint Councillor Osler as Depute Leader of the Council.", 7)):
+                (d / "minutes/7.json").write_text(json.dumps({"items": [{"text": [text]}]}))
+                self.assertEqual(build.depute_decided(), found, text)
+
+
 class Sites(unittest.TestCase):
     """Whole builds, in a throwaway copy."""
 
