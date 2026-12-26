@@ -149,6 +149,28 @@ class Decisions(unittest.TestCase):
         self.assertNotIn(t, show(OCT, {"id": "a", "kind": "decision", "meeting": OCT, "minute": n, "item": None})[1])
         self.assertEqual(show(OCT, {"id": "a", "kind": "decision", "meeting": OCT, "minute": n, "item": t, "was": t})[2]["a"], "agrees")
 
+    def others(self, *rows, i=OCT, d=None):
+        f = use(*rows)
+        f.meeting(raw(i), said(i) if d is None else d)
+        return [corrections.number(x["url"]) for x in f.others[i]]
+
+    def test_on_no_item(self):
+        """Listed after the rest, unless it is put on an item, taken off, on a hidden item, confidential or blank."""
+        self.assertIn(self.num, self.others())
+        self.assertFalse([x for x in use().others.get(OCT, []) if "Confidential Schedule" in x["text"][0]])
+        self.assertEqual(len(self.others()), 4)
+        self.assertNotIn(self.num, self.others({"id": "a", "kind": "decision", "meeting": OCT, "minute": self.num, "item": self.free, "was": None}))
+        self.assertNotIn(self.num, self.others({"id": "a", "kind": "decision", "meeting": OCT, "minute": self.num, "item": None}))
+        t, d = next(iter(self.placed.items()))
+        it = next(it for it in raw(OCT)["items"] if it["text"] == t)
+        nth = [x["text"] for x in raw(OCT)["items"] if x["s"] == it["s"]].index(t)
+        hide = {"id": "a", "kind": "item", "meeting": OCT, "at": it["s"], "hide": True, "nth": nth}
+        self.assertNotIn(corrections.number(d["url"]), self.others(hide))
+        over = {"id": "a", "kind": "decision", "meeting": OCT, "minute": self.num, "item": t, "was": None}
+        self.assertIn(corrections.number(d["url"]), self.others(over))        # the one it replaced
+        form = {**self.vote, "text": ["To approve the minute of the Regulatory Committee of … as a correct record."]}
+        self.assertEqual(self.others(d=[form]), [])
+
     def test_new_item_with_it(self):
         it = max(raw(OCT)["items"], key=lambda it: len(it["sp"]))
         at = it["sp"][len(it["sp"]) // 2][1]

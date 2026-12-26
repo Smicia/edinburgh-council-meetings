@@ -346,7 +346,7 @@ a.speaker:hover strong { text-decoration: underline; }
   .back::after { content: " ↓"; } .back.up::after { content: " ↑"; }
   .about .bar h1 { font-size: 1.5rem; }
   .about { padding-block: .8rem; }
-  .now, .record { display: none; }        /* the line under the video and the list say it all */
+  .now, .record:not(.loose) { display: none; }   /* the line under the video and the list say it all, unless a decision is on no item */
   .verdict { display: block; margin: 0 1rem .7rem 4.6rem; } .papers:has(+ .verdict) { padding-bottom: 0; } details > .item + .verdict, .under:not(:has(a)) + .verdict { margin-top: .7rem; }
   .verdict .quiet { display: block; font-size: .8rem; line-height: 1.3; } .verdict p { margin: 0; line-height: 1.4; }
   .verdict a.quiet { display: inline-flex; align-items: center; min-height: 2.75rem; }

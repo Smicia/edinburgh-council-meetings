@@ -59,13 +59,18 @@ def number(url):
     return int(m[1]) if m else None
 
 
+def blank(d):
+    """A form the Council hasn't filled in: "To approve the minute of … as a correct record", or an item called "None"."""
+    return d["title"].strip() in ("", "None") or any(re.search(r"(?:^To|\bof|\bactions) …", t) for t in d["text"])
+
+
 class Corrections:
-    """key: turns a name into the form the site compares names by. known: {key: name} of every councillor, past or present, and parties: {key: party}. Both are filled in once the councillors are read, as is renamed: {old name: new name} of those the Council has renamed."""
+    """key: turns a name into the form the site compares names by. known: {key: name} of every councillor, past or present, and parties: {key: party}. others: {meeting: its decisions under no item}. Both are filled in once the councillors are read, as is renamed: {old name: new name} of those the Council has renamed."""
 
     def __init__(self, rows, key, place):
         if wrong := faults(rows):
             raise ValueError("static/corrections.json: " + "; ".join(wrong))
-        self.rows, self.key, self.place, self.known, self.parties, self.renamed, self.state, self.read = rows, key, place, {}, {}, {}, {}, None
+        self.rows, self.key, self.place, self.known, self.parties, self.renamed, self.state, self.others, self.read = rows, key, place, {}, {}, {}, {}, {}, None
 
     def of(self, kind, **where):
         return [c for c in self.rows if c["kind"] == kind and all(c.get(k) == v for k, v in where.items())]
@@ -135,12 +140,20 @@ class Corrections:
 
     # ---- meetings ----
 
+    def under_none(self, raw, minutes, placed, hidden=()):
+        """Keeps the decisions on no item, listed after the rest. Never one taken off by hand, one whose item is hidden, or one the Council keeps confidential."""
+        off = {c["minute"] for c in self.of("decision", meeting=raw["id"], item=None)}
+        gone = {id(d) for d in [*placed.values(), *hidden]}
+        self.others[raw["id"]] = [d for d in minutes if id(d) not in gone and number(d["url"]) not in off and not re.match(r"As detailed in the Confidential Schedule", " ".join(d["text"]), re.I)]
+
     def meeting(self, raw, minutes):
         """A saved meeting as the site should show it, and {item: its minute}. Neither of the things given is changed."""
+        minutes = [d for d in minutes if not blank(d)]
         mine = [c for c in self.rows if c.get("meeting") == raw["id"]]
         placed = self.place([it["text"] for it in raw["items"]], minutes)
         everywhere = self.names()
         if not mine and not everywhere:
+            self.under_none(raw, minutes, placed)
             return raw, placed
         m = copy.deepcopy(raw)
         for person in m["people"]:
@@ -160,6 +173,7 @@ class Corrections:
                 for text in d["text"]:               # the minute's own words stay as they are, but a name in them still counts as found
                     self.reads(text)
         if not mine:
+            self.under_none(raw, minutes, placed)
             return m, placed
         items = [{**it, "source": it["text"]} for it in m["items"]]
         for c in mine:
@@ -185,6 +199,7 @@ class Corrections:
             if d := placed.get(it["source"]) or extra.get(it["source"]):
                 if not any(d is x for x in out.values()):
                     out[it["text"]] = d
+        self.under_none(raw, minutes, out, [d for it in gone if (d := placed.get(it["source"]) or extra.get(it["source"]))])
         m["items"] = [{k: v for k, v in it.items() if k != "source"} for it in items]
         used = list(dict.fromkeys(sp[0] for it in m["items"] for sp in it["sp"]))      # nobody is named who no longer speaks
         if len(used) < len(m["people"]):

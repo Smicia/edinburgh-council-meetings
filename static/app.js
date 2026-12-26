@@ -1082,7 +1082,7 @@ async function meeting() {
   const back = el("button", { className: "back", hidden: true, onclick: home }, "Back to current speech");
   const strip = el("div", { className: "strip" }), stage = el("div", { className: "stage" }, screen.box, strip, back);
   const bar = el("div", { className: "bar" }, el("div", {}, el("h1", {}, m.debate || m.title), one ? origins(m, one, date) : el("p", { className: "quiet met-on" }, el("span", {}, day(m.when, { weekday: "long", day: "numeric", month: "long", year: "numeric" })), m.title === "Full Council" ? "" : el("a", { href: committeePage(m.title) }, "Councillors and other meetings")),
-    one || !m.items.length || m.items.some((it) => it.decided) ? "" : el("p", { className: "quiet" }, unheld(m.when, "decisions"))));
+    one || !m.items.length || record || m.items.some((it) => it.decided) ? "" : el("p", { className: "quiet" }, unheld(m.when, "decisions"))));
   const arrange = () => {                           // under the video on a phone, who is speaking and Share stay in view
     if (!phone.matches) document.querySelector(".panel")?.close();
     if (phone.matches || side.matches) strip.append(speaker, sharing); else { speaker.remove(); bar.append(sharing); }   // elsewhere the list shows who it is, with their picture

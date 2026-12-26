@@ -788,15 +788,15 @@ def decided(d, surnames):
     return {**{k: d[k] for k in ("text", "votes", "url", "line") if k in d}, **({"won": {**won, "by": name(won["by"])}} if won else {}), **({"moved": [tidy(first), *map(tidy, moved[1:])]} if first else {})}
 
 
-def record(m, placed):
-    """Every decision the minutes give for this meeting, in the minutes' own words, with how each side voted."""
+def record(m, placed, others=()):
+    """Every decision the minutes give for this meeting, in the minutes' own words, with how each side voted. others: those on no item, after the rest."""
     esc, out = lambda s: html.escape(str(s), quote=True), []
-    for it in joined(m["items"], anywhere=True):
-        if d := placed.get(it["text"]):
-            votes = ["".join(f"<p>{esc(r['side'])}: {r['n']}{esc(' (' + r['names'] + ')') if r['names'] else ''}</p>" for r in rows) for rows in d["votes"]]
-            out.append(f"<h3>{esc(heading(it['text']))}</h3>" + "".join(f"<p>{esc(t)}</p>" for t in d["text"]) + "".join(f"<p><b>Vote{f' {n}' if len(votes) > 1 else ''}</b></p>{v}" for n, v in enumerate(votes, 1))
-                       + (f'<p><a href="{esc(d["url"])}">The Council’s official minutes</a></p>' if d["url"] else ""))
-    return f'<details class="record fold"><summary><h2>All decisions{" and votes" if any(d["votes"] for d in placed.values()) else ""}</h2></summary>{"".join(out)}</details>' if out else ""
+    every = [(it["text"], d) for it in joined(m["items"], anywhere=True) if (d := placed.get(it["text"]))] + [(d["title"], d) for d in others]
+    for text, d in every:
+        votes = ["".join(f"<p>{esc(r['side'])}: {r['n']}{esc(' (' + r['names'] + ')') if r['names'] else ''}</p>" for r in rows) for rows in d["votes"]]
+        out.append(f"<h3>{esc(heading(text))}</h3>" + "".join(f"<p>{esc(t)}</p>" for t in d["text"]) + "".join(f"<p><b>Vote{f' {n}' if len(votes) > 1 else ''}</b></p>{v}" for n, v in enumerate(votes, 1))
+                   + (f'<p><a href="{esc(d["url"])}">The Council’s official minutes</a></p>' if d["url"] else ""))
+    return f'<details class="record fold{" loose" if others else ""}"><summary><h2>All decisions{" and votes" if any(d["votes"] for _, d in every) else ""}</h2></summary>{"".join(out)}</details>' if out else ""
 
 
 def forward(old, new):
@@ -1023,7 +1023,7 @@ def pages(address):
         picture_at = here + "picture.jpg" if has else address + card(m["id"]) if card(m["id"]) else ""
         read = load(DATA / "minutes" / f"{m['id']}.json", {}).get("asked", "") if placed else ""
         page(path, "meeting", headed(title), about, "../../",
-             card(m["id"]), m["id"], f"<h1>{esc(m['title'])}</h1><p>{when}</p>" + (listed(items) if items else "") + record(m, placed),
+             card(m["id"]), m["id"], f"<h1>{esc(m['title'])}</h1><p>{when}</p>" + (listed(items) if items else "") + record(m, placed, fixes().others[m["id"]]),
              (named, f"Debates include {' and '.join(t for t, _ in told[:2])}.".replace("….", "…") if told else f"Watch the meeting of {when}."),
              [film(m, named, about, here, picture_at)] if address else (), [(NAME, "")], max(m["when"][:10], read))
     for p in people:
