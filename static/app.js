@@ -247,7 +247,7 @@ function card(m, name = m.title, under = day(m.when)) {
 
 const month = (when) => day(when, { month: "long", year: "numeric" });
 /** The end of a list: more of it, where this site starts, and where to find anything before that */
-const ending = (more, { since }) => el("div", { className: "ending" }, more, el("p", { className: "quiet" }, `Meetings since ${month(since)}. For earlier ones, see the `,
+const ending = (more, { since, council }) => el("div", { className: "ending" }, more, el("p", { className: "quiet" }, `Full Council since ${month(council)}, and other meetings since ${month(since)}. For the rest, see the `,
   el("a", { href: "https://edinburgh.public-i.tv/core/portal/webcasts", target: "_blank", rel: "noopener" }, "official webcasts"), "."));
 
 function listing(index) {
@@ -640,12 +640,22 @@ const portrait = (m, name, slug) => face({ name: name.replace(/^(?:Cllr|Councill
 const shorter = (it, t) => (it.skips || []).reduce((n, [a, b]) => n - Math.max(0, Math.min(t, b) - a), t);
 const longer = (it, t) => (it.skips || []).reduce((n, [a, b]) => n >= a ? n + b - a : n, t);
 /** The roll call a speech is part of, as [from, to) */
+/** The items taken before their turn, as when a debate follows the groups who came to speak on it: those outside the longest run in number order, with a lower number still to come */
+const early = (items) => {
+  const no = items.map((it) => parseInt(numbered(it.text)[0], 10) || 0), runs = [];
+  no.forEach((n, i) => {
+    if (n) runs[i] = runs.reduce((best, run) => no[run.at(-1)] <= n && run.length >= best.length ? [...run, i] : best, [i]);
+  });
+  const usual = new Set(runs.reduce((best, run) => run.length > best.length ? run : best, []));
+  return new Set(items.filter((it, i) => no[i] && !usual.has(i) && no.some((n, j) => j > i && usual.has(j) && n < no[i])));
+};
+
 const rollOf = (it, i) => it.roll?.find(([a, b]) => i >= a && i < b);
 /** One item of the running order, with who spoke on it: the same on a meeting's page and a debate's own. alone: a debate's own page, which names it already, so only the speeches, timed from the first */
-function orderItem(m, it, end, go, alone) {
+function orderItem(m, it, end, go, alone, soon) {
   const rows = [];
   const [no] = numbered(it.text), { title, by } = parts(it.text), apart = !it.sp.length && motionOf(it);
-  const head = [el("span", { className: "no" }, no), el("span", { className: "title" }, marked(title, STANDING), by && !apart ? el("span", { className: "by" }, byline(it)) : "", it.decided && it.sp.length && (became(it.decided) || it.decided.votes.length || simply(it.decided) || withdrawn(it.decided)) ? el("span", { className: "tag" }, ({ amended: "Amended, then approved", changed: `Amended as ${it.decided.won?.by} proposed`, replaced: `Replaced by ${it.decided.won?.by}’s proposal`, instead: `${it.decided.won?.by}’s proposal approved instead`, kept: "Proposal to suspend a council rule rejected", same: "Approved" }[became(it.decided)] || (it.decided.votes.length ? "Decided by a vote" : simply(it.decided) || "Withdrawn"))) : ""), el("span", { className: "quiet" }, lasts(Math.max(1, end - it.s)))];
+  const head = [el("span", { className: "no" }, no), el("span", { className: "title" }, marked(title, STANDING), by && !apart ? el("span", { className: "by" }, byline(it)) : "", soon ? el("span", { className: "by" }, "Taken early") : "", it.decided && it.sp.length && (became(it.decided) || it.decided.votes.length || simply(it.decided) || withdrawn(it.decided)) ? el("span", { className: "tag" }, ({ amended: "Amended, then approved", changed: `Amended as ${it.decided.won?.by} proposed`, replaced: `Replaced by ${it.decided.won?.by}’s proposal`, instead: `${it.decided.won?.by}’s proposal approved instead`, kept: "Proposal to suspend a council rule rejected", same: "Approved" }[became(it.decided)] || (it.decided.votes.length ? "Decided by a vote" : simply(it.decided) || "Withdrawn"))) : ""), el("span", { className: "quiet" }, lasts(Math.max(1, end - it.s)))];
   const papers = alone ? null : papersFor(it);
   const li = el("li");
   if (!it.sp.length) {
@@ -940,8 +950,9 @@ async function meeting() {
 
   const rows = [], groups = [], kept = new Set(), listed = [];
   let owed = null;                                  // on a phone, the item to open once they come back to the current speech
+  const ahead = early(m.items);
   const order = el("ol", { className: "order" }, m.items.map((it, i) => {
-    const made = orderItem(m, it, m.items[i + 1]?.s ?? to, go, Boolean(one));
+    const made = orderItem(m, it, m.items[i + 1]?.s ?? to, go, Boolean(one), !one && ahead.has(it));
     rows.push(...made.rows);
     listed.push({ ...made, it });
     if (made.box) {
@@ -1091,7 +1102,7 @@ async function meeting() {
   const back = el("button", { className: "back", hidden: true, onclick: home }, "Back to current speech");
   const strip = el("div", { className: "strip" }), stage = el("div", { className: "stage" }, screen.box, strip, back);
   const bar = el("div", { className: "bar" }, el("div", {}, el("h1", {}, m.debate || m.title), one ? origins(m, one, date) : el("p", { className: "quiet met-on" }, el("span", {}, day(m.when, { weekday: "long", day: "numeric", month: "long", year: "numeric" })), m.title === "Full Council" ? "" : el("a", { href: committeePage(m.title) }, "Councillors and other meetings")),
-    one || !m.items.length || record || m.items.some((it) => it.decided) ? "" : el("p", { className: "quiet" }, unheld(m.when, "decisions"))));
+    one || !m.items.length || record || m.items.some((it) => it.decided) ? "" : el("p", { className: "quiet" }, unheld(m.when, "decisions"), m.council ? [" ", el("a", { href: m.council, target: "_blank", rel: "noopener" }, "See this meeting on the Council’s site")] : "")));
   const arrange = () => {                           // under the video on a phone, who is speaking and Share stay in view
     if (!phone.matches) document.querySelector(".panel")?.close();
     if (phone.matches || side.matches) strip.append(speaker, sharing); else { speaker.remove(); bar.append(sharing); }   // elsewhere the list shows who it is, with their picture

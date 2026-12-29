@@ -20,7 +20,8 @@ DATA, STATIC, SITE = HERE / "data", HERE / "static", HERE / "site"
 CASTS = "https://edinburgh.public-i.tv/core/portal/"
 MEMBERS = "https://democracy.edinburgh.gov.uk/mgWebService.asmx/GetCouncillorsByWard"
 OPEN_END = 9_000_000_000            # the webcast's "until the end" placeholder, in ms
-SINCE = "2026-01-01"                # the site starts here; the pages say so too
+SINCE = "2026-01-01"                # committees start here; the pages say so too
+COUNCIL_SINCE = "2022-05-20"        # Full Council starts with the term elected in May 2022. Its first meeting, on the 19th, was adjourned after nine minutes
 MERGE_MS = 3000                     # one speech is often split by a caption; join gaps this small
 NAME = "Edinburgh Council Meetings"
 COUNCIL = {"@type": "GovernmentOrganization", "name": "City of Edinburgh Council", "url": "https://www.edinburgh.gov.uk/"}
@@ -102,7 +103,7 @@ def library():
         when = re.search(r"(\d{1,2})(?:st|nd|rd|th) (\w+) (\d{4}) at (\d{1,2}:\d\d[ap]m)", block)
         if head and when:
             d = datetime.strptime(" ".join(when.groups()), "%d %B %Y %I:%M%p")
-            out[int(head[1])] = {"id": int(head[1]), "title": clean(re.sub("<[^>]+>", "", head[2])), "when": d.strftime("%Y-%m-%dT%H:%M")}
+            out[int(head[1])] = {"id": int(head[1]), "title": re.sub(r"^(City of Edinburgh Council) \(.*\)$", r"\1", clean(re.sub("<[^>]+>", "", head[2]))), "when": d.strftime("%Y-%m-%dT%H:%M")}
     return sorted(out.values(), key=lambda m: (m["when"], m["id"]), reverse=True)
 
 
@@ -257,7 +258,7 @@ def update(limit):
     done = failed = 0
     for m in library():
         path = DATA / "meetings" / f"{m['id']}.json"
-        if done >= limit or not SINCE <= m["when"][:10] <= today or (path.exists() and m["when"][:10] < soon):
+        if done >= limit or not (COUNCIL_SINCE if m["title"] == "City of Edinburgh Council" else SINCE) <= m["when"][:10] <= today or (path.exists() and m["when"][:10] < soon):
             continue
         done += 1
         try:
@@ -275,7 +276,7 @@ def update(limit):
         sys.exit("Every meeting failed: the webcast site may have changed.")
 
 
-def update_minutes(most=40):
+def update_minutes(most=100):
     """Looks for minutes of saved meetings, which come out weeks later: every other day until found, for 200 days."""
     today, known, asked, failed = date.today(), None, 0, 0
     for f in sorted((DATA / "meetings").glob("*.json"), key=lambda p: int(p.stem), reverse=True):
@@ -899,7 +900,7 @@ def pages(address):
     surnames = {}                                    # only those that one councillor has
     for name in {p["name"] for p in roster.values()} | {re.sub(r"^(?:Cllr|Councillor)\.? ", "", n) for m in meetings for n, r in m["people"] if is_member(n) and not elsewhere(r) and person_key(n) not in roster}:
         first, _, rest = name.partition(" ")
-        for last in {rest.lower().replace("’", "'"), name.split()[-1].lower().replace("’", "'")} if rest else ():
+        for last in {rest.lower().replace("’", "'"), name.split()[-1].lower().replace("’", "'"), name.split()[-1].split("-")[-1].lower().replace("’", "'")} if rest else ():   # some had one surname, and now have two
             surnames.setdefault(last, set()).add(name)
     for old, new in fixes().renamed.items():
         surnames.setdefault(old.split()[-1].lower().replace("’", "'"), set()).add(new)
@@ -946,6 +947,8 @@ def pages(address):
                 keys = {p["by"]: person_key(p["by"]) for p in [*d.get("moved", []), *([d["won"]] if d.get("won") else [])]}
                 d["faces"] = {by: slug(k) if portrait(slug(k)).exists() else "" for by, k in keys.items() if k in roster or k in seen}
         here = SITE / "meetings" / paths[m["id"]]
+        if not placed and (mid := load(DATA / "minutes" / f"{m['id']}.json", {}).get("mid")):
+            out["council"] = f"https://democracy.edinburgh.gov.uk/ieListDocuments.aspx?MId={mid}"
         if full:                                     # main debates get a page of their own
             found = found_in[m["id"]] = main_debates(m, out, roster)
             own = {it["text"]: [end, it["sp"][0][1]] for _, end, it, _ in found}
@@ -991,7 +994,7 @@ def pages(address):
         intro = lasting if on["title"] == top["title"] else chosen_page(top).get("intro")
         front = {"id": on["id"], "leads": leads, **({"intro": intro} if intro else {})} if leads else None
     note = notice()
-    write(SITE / "index.json", {"people": people, "meetings": index, "front": front, **({"notice": note} if note else {}), "since": SINCE})
+    write(SITE / "index.json", {"people": people, "meetings": index, "front": front, **({"notice": note} if note else {}), "since": SINCE, "council": COUNCIL_SINCE})
     for k, p in roster.items():                      # current councillors get a page even before they've spoken
         if k not in seen:
             people.append({"slug": slug(k), **p, "photo": has_face(slug(k))})
