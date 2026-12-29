@@ -5,7 +5,7 @@ and writes plain web pages into site/. Video is never copied; it plays from the 
     python3 build.py --new 24     read up to 24 meetings not saved yet, newest first, then write the pages
     python3 build.py --new 0      only write the pages again
 """
-import argparse, html, json, re, shutil, subprocess, sys, tempfile, time, zlib, textwrap
+import argparse, html, json, re, shutil, subprocess, sys, tempfile, zlib, textwrap
 import urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -242,7 +242,6 @@ def portraits(roster):
                 shrink(fetch(p["photo"], 10_000_000), path, 208)
             except Exception as e:
                 print("portrait", key, "failed:", e, file=sys.stderr)
-            time.sleep(.5)
 
 
 def update(limit):
@@ -272,7 +271,6 @@ def update(limit):
         except Exception as e:
             failed += 1
             print(m["id"], "failed:", e, file=sys.stderr)
-        time.sleep(1)
     if done and failed == done:
         sys.exit("Every meeting failed: the webcast site may have changed.")
 
@@ -300,7 +298,6 @@ def update_minutes(most=40):
             print("minutes", f.stem, "failed:", e, file=sys.stderr)
             if failed > 3:
                 break
-        time.sleep(1)
 
 
 PROVOST = "https://www.edinburgh.gov.uk/lord-provost"
@@ -326,7 +323,6 @@ def update_posts():
             print("posts", key, "failed:", e, file=sys.stderr)
             if getattr(e, "code", 0) in (403, 429):     # turned away, so don't keep asking
                 break
-        time.sleep(2)
     provost = have["provost"]
     try:
         found = re.search(r"Councillor ([^<>.]{3,60}?) was elected as the \d+", clean(re.sub("<[^>]+>", " ", fetch(PROVOST).decode("utf-8", "replace"))))
@@ -448,7 +444,6 @@ def update_planning(most=30):
                 known[refs.pop()] = application(fetch(papers[0], 40_000_000))
             except Exception as e:
                 print("planning report failed:", papers[0], e, file=sys.stderr)
-            time.sleep(1)
     write(path, known)
 
 
