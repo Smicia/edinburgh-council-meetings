@@ -303,32 +303,29 @@ def update_minutes(most=40):
         time.sleep(1)
 
 
-COUNCILLOR = "https://democracy.edinburgh.gov.uk/mgUserInfo.aspx?UID="
 PROVOST = "https://www.edinburgh.gov.uk/lord-provost"
 PAYMENTS = "https://www.edinburgh.gov.uk/downloads/download/13434/payments-to-elected-members"
 
 
 def update_posts(most=10):
-    """Reads some councillors' committees from their Council pages, longest-unread first, so each is read about once a week.
-    Few and slow, as the Council's site turns away anyone who asks for them all at once. Also who the Lord Provost is."""
+    """Reads some councillors' committees from the Council's committee service, longest-unread first, so each is read about once a week.
+    Their Council pages say the same, but refuse GitHub's computers. Also who the Lord Provost is."""
     path, roster, today = DATA / "posts.json", load(DATA / "councillors.json", {}), date.today().isoformat()
     have = load(path, {"provost": "", "posts": {}})
     posts = {k: v for k, v in have["posts"].items() if k in roster}
     for key in sorted(roster, key=lambda k: posts.get(k, {}).get("asked", ""))[:most]:
         try:
-            page = fetch(COUNCILLOR + str(int(roster[key]["id"]))).decode("utf-8", "replace")
-            part = re.search(r"<h2[^>]*>\s*Committee appointments\s*</h2>(.*?)(?=<h2|$)", page, re.S)
-            rows = [clean(re.sub("<[^>]+>", "", x)) for x in re.findall(r"<li[^>]*>(.*?)</li>", part[1], re.S)] if part else []
-            if "City of Edinburgh Council" not in rows:  # every councillor sits on it, so the page wasn't read properly
+            rows = {minutes.text(c, "committeetitle"): minutes.text(c, "userrole") for c in
+                    minutes.ask(fetch, "GetCommitteesByUser", lUserId=int(roster[key]["id"])).iter("committee") if minutes.text(c, "committeeexpired") != "True"}
+            if "City of Edinburgh Council" not in rows:  # every councillor sits on it, so the reply wasn't read properly
                 raise ValueError("no committees found")
-            chairs = [re.fullmatch(r"(.+?) \((Vice-Convener|Convener|Vice-Chair|Chair)\)", x) for x in rows]
-            posts[key] = {"asked": today, "chairs": [[m[2], m[1]] for m in chairs if m],
-                          "sits": [x for x, m in zip(rows, chairs) if not m and x != "City of Edinburgh Council"]}
-        except urllib.error.HTTPError as e:
-            print("posts stopped:", e, file=sys.stderr)
-            break
+            del rows["City of Edinburgh Council"]
+            chairs = {t: role for t, role in rows.items() if role in ("Convener", "Vice-Convener", "Chair", "Vice-Chair")}
+            posts[key] = {"asked": today, "chairs": [[role, t] for t, role in chairs.items()], "sits": [t for t in rows if t not in chairs]}
         except Exception as e:
             print("posts", key, "failed:", e, file=sys.stderr)
+            if getattr(e, "code", 0) in (403, 429):     # turned away, so don't keep asking
+                break
         time.sleep(2)
     provost = have["provost"]
     try:
@@ -393,6 +390,9 @@ def check_leaders():
     wrong += [f"{n} has left the council or the {g} group" for g, names in named["groups"].items() for n in names if person_key(n) not in good]
     if posts and ["Convener", "Policy and Sustainability Committee"] not in posts.get(leader, {}).get("chairs", []):
         wrong.append(f"{named['leader']} no longer chairs Policy and Sustainability, as the Council Leader does")
+    old = (date.today() - timedelta(days=14)).isoformat()
+    if late := [k for k in load(DATA / "councillors.json", {}) if posts.get(k, {}).get("asked", "") < old]:
+        wrong.append(f"committees not read for two weeks, for {len(late)} councillors: look for “posts” in the daily job's log")
     provost, depute = officers()
     if named.get("provost") and provost != person_key(named["provost"]["now"]):
         wrong.append("the Council’s page now names someone else as Lord Provost, or the councillor named here has left")
@@ -412,7 +412,7 @@ def check_leaders():
         print("payments not checked:", e, file=sys.stderr)
     ids = check_corrections()
     if wrong or ids:
-        sys.exit("\n".join((["Check static/leaders.json:\n  " + "\n  ".join(wrong)] if wrong else []) + (["Check these corrections: " + ", ".join(ids)] if ids else [])))
+        sys.exit("\n".join((["Check static/leaders.json, or what is named here:\n  " + "\n  ".join(wrong)] if wrong else []) + (["Check these corrections: " + ", ".join(ids)] if ids else [])))
     print("Leaders are up to date with the Council's lists, and every correction still fits.")
 
 
