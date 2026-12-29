@@ -11,6 +11,7 @@ TEXT, WHOLE, TRUE = (lambda v: isinstance(v, str) and v.strip() != ""), (lambda 
 MAYBE = lambda v: v is None or TEXT(v)
 DAY = lambda v: TEXT(v) and bool(re.fullmatch(r"\d{4}-\d\d-\d\d", v))
 RICH = lambda v: TEXT(v) and len(v) <= 600 and "\n" not in v and "](" not in re.sub(r"\]\(https://[^\s()]+\)", "", v)     # one paragraph, with **bold**, __italics__ and [links](https://…); app.js draws it
+LINK = {"MSP": r"https://www\.parliament\.scot/msps/current-and-previous-msps/[\w'.-]+", "MP": r"https://members\.parliament\.uk/member/\d+"}      # each parliament's own page for a member
 FIELDS = {                                           # what each kind must have, then what it may have
     "speech": ({"meeting": WHOLE, "at": WHOLE}, {"was": TEXT, "now": TEXT, "start": WHOLE, "end": WHOLE, "hide": TRUE, "secs": WHOLE}),
     "item": ({"meeting": WHOLE, "at": WHOLE}, {"was": TEXT, "title": TEXT, "start": WHOLE, "hide": TRUE, "nth": WHOLE}),
@@ -18,6 +19,7 @@ FIELDS = {                                           # what each kind must have,
     "decision": ({"meeting": WHOLE, "minute": WHOLE, "item": MAYBE}, {"was": MAYBE, "line": TEXT}),
     "name": ({"was": TEXT, "now": TEXT}, {}),
     "councillor": ({"councillor": WHOLE, "was": lambda v: details(v), "now": lambda v: details(v)}, {}),
+    "also": ({"name": TEXT, "post": lambda v: v in ("the MSP", "an MSP", "the MP"), "area": TEXT, "link": TEXT}, {}),      # a councillor, past or present, elected to a parliament: "an MSP" for a region
     "front": ({"council": WHOLE, "debates": lambda v: isinstance(v, list) and 1 <= len(v) <= 5 and all(map(debate, v))}, {"until": DAY, "intro": RICH}),
     "notice": ({"text": RICH}, {"until": DAY}),
     "intro": ({"text": RICH}, {}),                   # Full Council's, kept until changed; another committee's goes with its meeting, in "front"
@@ -54,6 +56,10 @@ def faults(rows):
             out.append(f"{name}: needs what it was, and a change")
         elif c["kind"] == "councillor" and set(body["was"]) != set(body["now"]):
             out.append(f"{name}: was and now")
+        elif c["kind"] == "also" and not re.fullmatch(LINK[body["post"].split()[1]], body["link"]):
+            out.append(f"{name}: link")
+        elif c["kind"] == "also" and any(x["kind"] == "also" and x.get("name") == body["name"] for x in rows[:n - 1] if isinstance(x, dict) and "kind" in x):
+            out.append(f"{name}: a second for one person")
         elif c["kind"] == "front" and len({d["meeting"] for d in body["debates"]}) > 1:
             out.append(f"{name}: debates from more than one meeting")
         elif c["kind"] in ("front", "notice", "intro") and any(x["kind"] == c["kind"] for x in rows[:n - 1] if isinstance(x, dict) and "kind" in x):
@@ -130,6 +136,17 @@ class Corrections:
                 out.append((c["was"], self.known[self.key(c["now"])], c))
         out += [(old, new, None) for old, new in self.renamed.items()]
         self.read = out
+        return out
+
+    def also(self):
+        """{key: [post, area, link]} for each councillor, past or present, who is an MP or MSP. It stays until removed by hand."""
+        out, moved = {}, {self.key(was): self.key(now) for was, now, c in self.names() if not c}
+        for c in self.of("also"):
+            k = self.key(c["name"])
+            k = moved.get(k, k)
+            self.says(c, "fits" if k in self.known else "missing")
+            if k in self.known:
+                out[k] = [c["post"], c["area"], c["link"]]
         return out
 
     def surnames(self):

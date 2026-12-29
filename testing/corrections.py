@@ -293,6 +293,25 @@ class Sites(unittest.TestCase):
         self.assertEqual((posts["depute"], posts["provost"]), ("mandy-watt", "hal-osler"))
         self.assertTrue(posts["posts"]["kevin-langley"]["chairs"] or posts["posts"]["kevin-langley"]["sits"])
 
+    def test_also_an_mp_or_msp(self):
+        old = next(p["name"] for p in json.loads((self.make([]) / "councillors.json").read_text()) if not p["now"])
+        page = lambda site, name: (site / "councillors" / build.slug(build.person_key(name)) / "index.html").read_text()
+        rows = [{"id": "a", "kind": "also", "name": "Hal Osler", "post": "an MSP", "area": "Somewhere & Beyond", "link": "https://www.parliament.scot/msps/current-and-previous-msps/hal-o'sler"},
+                {"id": "b", "kind": "also", "name": old, "post": "the MP", "area": "Elsewhere", "link": "https://members.parliament.uk/member/12"}]
+        site = self.make(rows)
+        self.assertIn("Hal Osler is also <a", page(site, "Hal Osler"))
+        self.assertIn(f"{old} is now <a", page(site, old))
+        self.assertEqual({p["name"]: p["also"][1] for p in json.loads((site / "councillors.json").read_text()) if "also" in p}, {"Hal Osler": "Somewhere & Beyond", old: "Elsewhere"})
+        self.assertEqual((self.fixes.state["a"], self.fixes.wrong()), ("fits", []))
+        lang = next(c for c in build.load(HERE / "data/councillors.json", {}).values() if c["name"] == "Kevin Lang")            # follows a corrected name
+        site = self.make([{**rows[0], "name": "Kevin Lang"}, {"id": "c", "kind": "councillor", "councillor": int(lang["id"]), "was": {"name": "Kevin Lang"}, "now": {"name": "Kevin Langley"}}])
+        self.assertIn("Kevin Langley is also <a", page(site, "Kevin Langley"))
+        self.make([{**rows[0], "name": "No Such Person"}])
+        self.assertEqual(self.fixes.wrong(), ["a"])
+        for bad in ({"post": "MSP"}, {"post": "the MP"}, {"link": "https://example.org/"}, {"link": "https://www.parliament.scot.example.org/msps/current-and-previous-msps/x"}, {"area": ""}, {"why": "x"}):
+            self.assertTrue(corrections.faults([{**rows[0], **bad}]))
+        self.assertTrue(corrections.faults([rows[0], {**rows[0], "id": "z"}]))
+
     def test_front_page(self):
         usual = json.loads((self.make([]) / "index.json").read_text())["front"]
         picked = {"meeting": DEC, "at": 9620, "item": SUMMER, "title": "Summerhall’s future", "line": "Councillors **disagreed**", "speakers": ["Hal Osler", "Steve Burgess"]}

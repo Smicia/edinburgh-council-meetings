@@ -141,6 +141,8 @@ def councillors():
                 "name": re.sub(r"^(Councillor|Cllr) ", "", name), "party": get("politicalpartytitle"),
                 "ward": re.sub(r"^Ward\s+\d+\s*-\s*", "", clean(clean(ward.findtext("wardtitle")))),
                 "photo": photo if photo.startswith("https://democracy.edinburgh.gov.uk/") else ""}
+    if len(out) < 50:                                # of 63 seats: a blank or partial list would show sitting councillors as former ones
+        raise ValueError(f"only {len(out)} councillors listed")
     return out
 
 
@@ -152,7 +154,14 @@ def meeting(m):
     sd = next((s for s in streams if "_hd.mp4/" not in s), "")
     if not (hd or sd):
         return None
-    seconds = stream_seconds("https:" + (hd or sd))
+    try:
+        seconds = stream_seconds("https:" + (hd or sd))
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        if not (hd and sd):                          # the page is still there but its video has gone, as for 31 August 2023
+            return None
+        hd, seconds = "", stream_seconds("https:" + sd)
     if seconds < 60:
         return None
     names = {}
@@ -255,8 +264,13 @@ def update(limit):
     except Exception as e:
         print("councillor list not updated:", e, file=sys.stderr)
     today, soon = date.today().isoformat(), (date.today() - timedelta(days=3)).isoformat()
-    done = failed = 0
-    for m in library():
+    done = 0
+    try:
+        listed = library()
+    except Exception as e:                           # the rest still goes ahead; missing() says so at the end
+        print("webcast list not read:", e, file=sys.stderr)
+        return
+    for m in listed:
         path = DATA / "meetings" / f"{m['id']}.json"
         if done >= limit or not (COUNCIL_SINCE if m["title"] == "City of Edinburgh Council" else SINCE) <= m["when"][:10] <= today or (path.exists() and m["when"][:10] < soon):
             continue
@@ -270,10 +284,20 @@ def update(limit):
                     picture(corrected(full)[0], pic)
             print(m["id"], m["when"], m["title"], "" if full else "(no video yet)", flush=True)
         except Exception as e:
-            failed += 1
             print(m["id"], "failed:", e, file=sys.stderr)
-    if done and failed == done:
-        sys.exit("Every meeting failed: the webcast site may have changed.")
+
+
+def missing():
+    """What the webcasts lack: recent meetings still not here after three days. Older ones aren't mentioned, so one lost video doesn't send an email every day."""
+    first, last = ((date.today() - timedelta(days=n)).isoformat() for n in (10, 3))
+    try:
+        listed = library()
+    except Exception as e:
+        return [f"the webcast list couldn't be read: {e}"]
+    if not listed:
+        return ["the webcast list came back empty: the site may have changed"]
+    return [f"{m['title']}, {m['when'][:10]}, has not been read: webcast {m['id']}" for m in listed
+            if first <= m["when"][:10] <= last and not (DATA / "meetings" / f"{m['id']}.json").exists()]
 
 
 def update_minutes(most=100):
@@ -371,6 +395,7 @@ def check_corrections():
     chosen_debates(latest)
     notice()
     fixes().intro()
+    fixes().also()
     return fixes().wrong()
 
 
@@ -407,9 +432,13 @@ def check_leaders():
             wrong.append(f"new list of payments to councillors: {PAYMENTS}")
     except Exception as e:
         print("payments not checked:", e, file=sys.stderr)
-    ids = check_corrections()
-    if wrong or ids:
-        sys.exit("\n".join((["Check static/leaders.json, or what is named here:\n  " + "\n  ".join(wrong)] if wrong else []) + (["Check these corrections: " + ", ".join(ids)] if ids else [])))
+    try:
+        councillors()
+    except Exception as e:
+        wrong.append(f"the Council's list of councillors couldn't be used, so the last good one was kept: {e}")
+    ids, late = check_corrections(), missing()
+    if wrong or ids or late:
+        sys.exit("\n".join((["Check these meetings:\n  " + "\n  ".join(late)] if late else []) + (["Check static/leaders.json, or what is named here:\n  " + "\n  ".join(wrong)] if wrong else []) + (["Check these corrections: " + ", ".join(ids)] if ids else [])))
     print("Leaders are up to date with the Council's lists, and every correction still fits.")
 
 
@@ -998,7 +1027,8 @@ def pages(address):
     for k, p in roster.items():                      # current councillors get a page even before they've spoken
         if k not in seen:
             people.append({"slug": slug(k), **p, "photo": has_face(slug(k))})
-    write(SITE / "councillors.json", [{**p, "now": int(person_key(p["name"]) in roster)} for p in people])
+    also = fixes().also()                            # councillors, past or present, who are an MP or MSP
+    write(SITE / "councillors.json", [{**p, "now": int(person_key(p["name"]) in roster), **({"also": also[k]} if (k := person_key(p["name"])) in also else {})} for p in people])
     held, (leader, groups), (provost, depute) = load(DATA / "posts.json", {}), leaders(), officers()
     write(SITE / "posts.json", {"leader": slug(leader), "provost": slug(provost), **({"depute": slug(depute)} if depute else {}), "groups": [slug(k) for k in groups],
                                 "posts": {slug(k): {"id": p.get("id", ""), **{x: held.get("posts", {}).get(p.get("file", k), {}).get(x, []) for x in ("chairs", "sits")}} for k, p in roster.items()}})
@@ -1042,7 +1072,8 @@ def pages(address):
              [film(m, named, about, here, picture_at)] if address else (), [(NAME, "")], max(m["when"][:10], read))
     for p in people:
         part = ", ".join(x for x in (p.get("ward"), p.get("party")) if x)
-        text = f"<h1>{esc(p['name'])}</h1><p>{esc(part)}</p>" + "".join(f"<h2>{link(f'../../{path}/', title)}</h2>{listed(said)}" for (path, title), said in list(spoke.get(p["slug"], {}).items())[:20])
+        post = also.get(person_key(p["name"]))
+        text = f"<h1>{esc(p['name'])}</h1><p>{esc(part)}</p>" + (f"<p>{esc(p['name'])} is {'also' if person_key(p['name']) in roster else 'now'} {link(post[2], f'{post[0]} for {post[1]}')}.</p>" if post else "") + "".join(f"<h2>{link(f'../../{path}/', title)}</h2>{listed(said)}" for (path, title), said in list(spoke.get(p["slug"], {}).items())[:20])
         sitting, face = person_key(p["name"]) in roster, SITE / "faces" / f"{p['slug']}.jpg"
         role = "Edinburgh councillor" if sitting else "former Edinburgh councillor"
         person = {"@type": "Person", "name": p["name"], "url": f"{address}councillors/{p['slug']}/", **({"image": f"{address}faces/{p['slug']}.jpg"} if face.exists() else {}),
@@ -1059,6 +1090,16 @@ def pages(address):
     page("councillors", "councillors", f"Councillors | {NAME}", "Edinburgh's councillors by ward and party, who runs the council, and what each has said at meetings.", "../", card("home"),
          share=("Edinburgh’s councillors", "Find your councillors by ward or party, and watch what each has said."),
          text="<h1>Councillors</h1>" + listed(link(f"{p['slug']}/", p["name"]) + f", {esc(p.get('ward', ''))}, {esc(p.get('party', ''))}" for p in people if person_key(p["name"]) in roster), trail=[(NAME, "")])
+    held_by = load(STATIC / "parliament.json", {})
+    for p in held_by["people"]:                      # a page here only for those who are or were councillors
+        if "page" in p and not (SITE / "councillors" / p["page"] / "index.html").exists():
+            del p["page"]
+    write(SITE / "parliament.json", held_by)
+    page("mps-and-msps", "members", f"MPs and MSPs | {NAME}", "Edinburgh's Members of Parliament and Members of the Scottish Parliament, by area.", "../", card("home"),
+         share=("Edinburgh’s MPs and MSPs", "Find who represents your area in both parliaments."),
+         text="<h1>MPs and MSPs</h1>" + "".join(f"<h2>{h}</h2>" + listed(link(f"../councillors/{p['page']}/" if "page" in p else p["link"], p["name"]) + f", {esc(p['area'])}, {esc(p['party'])}" for p in held_by["people"] if p["post"] in posts)
+                                                for h, posts in (("Members of the Scottish Parliament (MSPs)", ("seat", "region")), ("Members of Parliament (MPs)", ("mp",)))),
+         trail=[(NAME, ""), ("Councillors", "councillors/")])
     sits = load(SITE / "posts.json", {})["posts"]
     newest, outside = latest_meetings(), load(STATIC / "leaders.json", {}).get("outside", {})
     for name in sorted({c for v in sits.values() for c in [*v["sits"], *(c for _, c in v["chairs"])]} | set(newest)):   # every committee a councillor sits on, or with a meeting here

@@ -65,7 +65,7 @@ const numbered = (text) => {
 const face = (p, cls = "face") => {
   const box = el("span", { className: cls, ariaHidden: "true" });
   box.dataset.initials = p.name.split(/\s+/).map((w) => w[0]).filter((_, i, a) => !i || i === a.length - 1).join("");
-  if (p.photo) box.append(el("img", { loading: "lazy", src: `${root}faces/${p.slug}.jpg`, alt: "", width: 208, height: 322 }));
+  if (p.photo) box.append(el("img", { loading: "lazy", src: `${root}${p.folder || "faces"}/${p.slug}.jpg`, alt: "", width: 208, height: 322 }));
   return box;
 };
 
@@ -249,6 +249,9 @@ const month = (when) => day(when, { month: "long", year: "numeric" });
 /** The end of a list: more of it, where this site starts, and where to find anything before that */
 const ending = (more, { since, council }) => el("div", { className: "ending" }, more, el("p", { className: "quiet" }, `Full Council since ${month(council)}, and other meetings since ${month(since)}. For the rest, see the `,
   el("a", { href: "https://edinburgh.public-i.tv/core/portal/webcasts", target: "_blank", rel: "noopener" }, "official webcasts"), "."));
+/** A page with nothing to show: a search without results, a wrong address or one that didn't load. What happened, what to do, then a way on */
+const nothing = (heading, advice, ...more) => el("div", { className: "nothing" }, el("h1", {}, heading), el("p", {}, advice), ...more);
+const onward = () => el("p", {}, el("a", { href: root }, "See the latest meetings"));
 
 function listing(index) {
   const { meetings } = index;
@@ -293,12 +296,12 @@ function results(index, q, areas) {
   draw();
   const called = asked.length ? [...new Set(index.meetings.map((m) => m.title))].filter((t) => t !== "Full Council" && asked.every((w) => fits(w, t))).sort((a, b) => a.localeCompare(b)) : [];
   if (asked.length && !people.length && !hits.length && !called.length && !areas.length) people = index.people.filter((p) => asked.every((w) => begins(w, p.name) || words(p.name).slice(1).some((n) => w.length > 4 && w[0] === n[0] && slip(w, n))));   // a small slip in a surname
+  if (!people.length && !hits.length && !called.length && !areas.length) return [nothing(`No results for “${q}”`, `Try another word for the same thing. Search covers the titles of agenda items and councillors’ names, not everything said in a meeting. It goes back to ${month(index.council)} for Full Council and ${month(index.since)} for other meetings.`, onward())];
   return [el("h1", {}, `Results for “${q}”`),
     ...areas,
     called.length ? el("ul", { className: "rows" }, called.map((t) => el("li", {}, el("a", { href: committeePage(t) }, el("strong", {}, t))))) : null,
     people.length ? el("ul", { className: "people" }, people.slice(0, 6).map(person)) : null,
-    hits.length ? list : people.length || areas.length || called.length ? null : el("div", {}, el("p", {}, `Nothing matches “${q}”.`),
-      el("p", {}, "Search covers the titles of agenda items and councillors’ names, not everything said in a meeting. Another word for the same thing may work.")), ending(more, index)];
+    hits.length ? list : null, ending(more, index)];
 }
 
 function hit(index, { m, text, s, who }) {
@@ -345,11 +348,11 @@ async function finder() {
   };
 }
 /** A ward someone found by place, with its councillors. A neighbourhood has no official edge, so one near a boundary names the ward next to it too */
-const area = ({ ward, names, near }, people) => {
+const area = ({ ward, names, near }, people, card = person) => {
   const to = (w) => el("a", { href: `${root}councillors/?ward=${wardSlug(w)}` }, w), one = names.length === 1 && plain(names[0]) !== plain(ward);
   return el("section", { className: "area" }, el("h2", {}, one ? `${names[0]}: ` : "", to(ward), " ward"),
     one && near.length ? el("p", { className: "quiet" }, `${names[0]} is close to the edge of this ward, so part of it may be in `, near.flatMap((w, i) => [i ? " or " : "", to(w)]), ".") : !one && names.length ? el("p", { className: "quiet" }, `Includes ${names.slice(0, 6).join(", ")}`) : "",
-    el("ul", { className: "people" }, people.filter((p) => p.now && p.ward === ward).map(person)));
+    el("ul", { className: card === person ? "people" : "large" }, people.filter((p) => p.now && p.ward === ward).map((p) => card(p))));
 };
 /** For the main search: the councillors for a place typed in full. The search still works without it */
 const around = async (q) => {
@@ -366,7 +369,7 @@ const person = (p) => el("li", {}, el("a", { href: `${root}councillors/${p.slug}
 
 /** Who holds which post. The pages still work without it. */
 const posts = () => get("posts.json").catch(() => ({ groups: [], posts: {} }));
-const PARTIES = [["Scottish National Party", "SNP", "#f5d90a"], ["Scottish Liberal Democrats", "Liberal Democrats", "#f79a1e"], ["Scottish Labour", "Labour", "#d3202f"], ["Scottish Green Party", "Greens", "#2f8f3e"], ["Scottish Conservatives", "Conservatives", "#1f6fc0"], ["Independent", "Independent", "#8a949b"]];
+const PARTIES = [["Scottish National Party", "SNP", "#f5d90a"], ["Scottish Liberal Democrats", "Liberal Democrats", "#f79a1e"], ["Scottish Labour", "Labour", "#d3202f"], ["Scottish Green Party", "Greens", "#2f8f3e"], ["Scottish Conservatives", "Conservatives", "#1f6fc0"], ["Reform UK", "Reform UK", "#12b6cf"], ["Independent", "Independent", "#8a949b"]];
 /** The group a councillor sits with: Labour and Co-operative members sit as Labour */
 const group = (p) => /independent/i.test(p.party) ? "Independent" : /labour/i.test(p.party) ? "Scottish Labour" : p.party;
 /** Only inside a sentence, as in "Leader of the SNP group". Everywhere else a party has its full name */
@@ -380,56 +383,59 @@ const shape = (d) => {
 const bySurname = (a, b) => a.name.split(" ").pop().localeCompare(b.name.split(" ").pop());
 const link = (p) => el("a", { href: `${root}councillors/${p.slug}/` }, p.name);
 
+/** A party's colour. Its name is always beside it, or read out */
+const dot = (p) => { const d = el("span", { className: "dot", title: p.party }); d.style.background = PARTIES.find(([n]) => n === group(p))?.[2]; return d; };
+/** Someone with a larger portrait: a few people at once, once a ward, an area or a name is chosen */
+const about = (p, where, ...more) => [face(p), el("span", {}, el("strong", {}, p.name), where ? el("span", { className: "quiet" }, where) : "", el("span", { className: "quiet" }, dot(p), p.party), ...more)];
+const large = (p, where = "") => el("li", {}, el("a", { href: `${root}councillors/${p.slug}/` }, about(p, where)));
+const byName = (people, text) => { const q = words(text); return q.length && text.length > 1 ? people.filter((p) => q.every((w) => words(p.name).some((n) => n.startsWith(w)))) : []; };
+const nowhere = (text) => /\d/.test(text) ? "Postcodes and street numbers aren’t covered. Try the name of your area." : `Nothing matches “${text}”. Try a bigger area nearby.`;
+const everyone = (onclick) => el("button", { type: "button", className: "plain", onclick }, "Show everyone");
+
 async function councillors() {
   const all = (await get("councillors.json")).sort(bySurname);
-  const [{ size, wards }, lead, seekArea] = await Promise.all([get("wards.json"), posts(), finder().catch(() => () => [])]), current = all.filter((p) => p.now);
+  const [{ wards }, lead, seekArea] = await Promise.all([get("wards.json"), posts(), finder().catch(() => () => [])]), current = all.filter((p) => p.now);
   const who = (slug) => current.find((p) => p.slug === slug);
   const seats = PARTIES.map(([name, brief, colour]) => ({ name, brief, colour, n: current.filter((p) => group(p) === name).length })).filter((g) => g.n).sort((a, b) => b.n - a.n);
-  const list = el("div", { className: "found", ariaLive: "polite" }), areas = wards.map(([name, d]) => svg("path", { d, "data-ward": name }, svg("title", {}, name)));
-  const labels = wards.map(([name, , [x, y]]) => svg("text", { x, y }, name.split(" / ").map((part, i, a) => svg("tspan", { x, dy: i ? 48 : a.length > 1 ? -8 : 16 }, part + (i < a.length - 1 ? " /" : "")))));
-  const ward = choose("Ward", "All wards", wards.map(([n, d]) => [n, shape(d)]), () => { seek.value = ""; show(); });
-  const party = choose("Party", "All parties", seats.map((g) => { const dot = el("span", { className: "dot" }); dot.style.background = g.colour; return [g.name, dot, `${g.n} councillor${g.n > 1 ? "s" : ""}`]; }), () => { seek.value = ""; show(); });
-  const seek = el("input", { type: "search", ariaLabel: "Area or councillor’s name", placeholder: "Area or name", autocomplete: "off", spellcheck: false, oninput: () => { ward.value = party.value = ""; show(); if (matchMedia("(max-width: 40rem)").matches) picks.scrollIntoView({ block: "start" }); } });   // on a phone, clear of the keyboard
+  const list = el("div", { className: "found", ariaLive: "polite" });
+  let ward = "", party = "";
+  const only = (w, g) => { ward = w; party = g; seek.value = ""; show(); };
+  const seek = el("input", { type: "search", ariaLabel: "Area or councillor’s name", placeholder: "Area or name", autocomplete: "off", spellcheck: false, oninput: () => { ward = party = ""; show(); if (matchMedia("(max-width: 40rem)").matches) picks.scrollIntoView({ block: "start" }); } });   // on a phone, clear of the keyboard
+  const key = el("div", { className: "key", role: "group", ariaLabel: "Party" }, seats.map((g) => el("button", { type: "button", onclick: () => only("", party === g.name ? "" : g.name) }, dot({ party: g.name }), g.name, el("b", {}, String(g.n)))));
+  const small = (p) => el("li", {}, el("a", { href: `${root}councillors/${p.slug}/` }, el("span", { className: "with" }, face(p), dot(p)), el("span", {}, p.name, el("span", { className: "unseen" }, `, ${p.party}`))));
+  const onward = (place) => el("p", { className: "onward" }, el("a", { href: `${root}mps-and-msps/${place ? `?find=${encodeURIComponent(place)}` : ""}` }, place ? `See ${place}’s MP and MSPs` : "See Edinburgh’s MPs and MSPs"));
   const show = () => {
-    const q = new URLSearchParams(), text = seek.value.trim();
-    if (text) {                                     // a neighbourhood, a ward or a name, as it's typed
-      const words = plain(text).split(/[^a-z0-9]+/).filter(Boolean);
-      const named = words.length && text.length > 1 ? current.filter((p) => { const own = plain(p.name).split(/[^a-z0-9]+/); return words.every((w) => own.some((n) => n.startsWith(w))); }) : [];
-      const found = seekArea(text).slice(0, 4), lit = found.slice(0, 1).map((x) => x.ward);
-      history.replaceState(null, "", `?find=${encodeURIComponent(text)}`);
-      areas.forEach((x) => x.classList.toggle("on", lit.includes(x.dataset.ward)));
-      return list.replaceChildren(...(named.length ? [el("ul", { className: "people" }, named.map(person))] : []), ...found.map((x) => area(x, all)),
-        ...(named.length || found.length || text.length < 2 ? [] : [el("p", {}, /\d/.test(text) ? "Postcodes and street numbers aren’t covered. Try the name of your area." : `No area or councillor matches “${text}”. Try a bigger area nearby, or choose a ward.`)]));
+    const text = seek.value.trim(), q = text ? { find: text } : ward ? { ward: wardSlug(ward) } : party ? { party: wardSlug(party) } : null;
+    history.replaceState(null, "", q ? `?${new URLSearchParams(q)}` : location.pathname);
+    [...key.children].forEach((b, i) => b.setAttribute("aria-pressed", String(seats[i].name === party)));
+    if (ward || text.length > 1) {                  // a neighbourhood, a ward or a name, as it's typed
+      const people = text ? byName(current, text) : [], found = text ? seekArea(text).slice(0, 4) : [{ ward, names: [], near: [] }], one = found.length === 1 && found[0].names.length === 1 ? found[0].names[0] : "";
+      return list.replaceChildren(el("p", {}, people.length || found.length ? "" : `${nowhere(text)} `, everyone(() => only("", ""))), people.length ? el("ul", { className: "large" }, people.map((p) => large(p, p.ward))) : "",
+        ...found.map((x) => area(x, all, large)), found.length ? onward(one) : "");
     }
-    if (ward.value) q.set("ward", wardSlug(ward.value));
-    if (party.value) q.set("party", wardSlug(party.value));
-    history.replaceState(null, "", String(q) ? `?${q}` : location.pathname);
-    areas.forEach((x) => x.classList.toggle("on", x.dataset.ward === ward.value));
-    const found = current.filter((p) => (!ward.value || p.ward === ward.value) && (!party.value || group(p) === party.value));
-    list.replaceChildren(found.length ? el("ul", { className: "people" }, found.map(person)) : el("p", {}, "No councillors match both choices."));
+    list.replaceChildren(...(party ? [el("p", {}, everyone(() => only("", "")))] : []), el("div", { className: "byward" }, wards.map(([name, d]) => {
+      const here = current.filter((p) => p.ward === name && (!party || group(p) === party));
+      return here.length ? el("section", {}, el("h2", {}, el("button", { type: "button", onclick: () => { only(name, ""); picks.scrollIntoView({ block: "start" }); } }, shape(d), name)), el("ul", {}, here.map(small))) : "";
+    })));
   };
-  // the menu does the same job for keyboards and screen readers, so the map is hidden from them
-  const map = svg("svg", { viewBox: `0 0 ${size.join(" ")}`, class: "map", "aria-hidden": "true" }, areas, labels);
-  map.addEventListener("click", (e) => { const w = e.target.closest("[data-ward]")?.dataset.ward; if (w) { seek.value = ""; ward.value = w === ward.value ? "" : w; show(); } });
 
   const most = seats[0].n > current.length / 2;
   const top = (p, role, what) => p ? el("li", {}, el("a", { href: `${root}councillors/${p.slug}/` }, face(p), el("span", {}, el("strong", {}, p.name), el("span", {}, role), el("span", { className: "quiet" }, `${p.party}. ${what}`)))) : null;
-  const intro = el("details", { className: "runs fold" }, el("summary", {}, "Who runs the council?"), el("div", { className: "both" }, el("div", {},
-    el("ul", { className: "people" }, top(who(lead.leader), "Leader of the Council", "Heads the party running the council"), top(who(lead.provost), "Lord Provost", "Chairs Full Council and represents the city"), top(who(lead.depute), "Depute Leader of the Council", "Stands in for the Council Leader")),
+  const intro = el("details", { className: "runs extra" }, el("summary", {}, "Who runs the council?"), el("div", { className: "both" }, el("div", {},
+    el("ul", { className: "people" }, top(who(lead.leader), "Leader of the Council", "Heads the party running the council"), top(who(lead.depute), "Depute Leader of the Council", "Stands in for the Council Leader"), top(who(lead.provost), "Lord Provost", "Chairs Full Council and represents the city")),
     el("p", {}, most ? `${seats[0].name} has a majority of the ${current.length} seats.` : `Edinburgh has ${current.length} councillors and no party has a majority, so decisions need support from more than one party.`)),
     el("div", {}, el("div", { className: "seats", ariaHidden: "true" }, seats.map((g) => { const s = el("span"); s.style.flexGrow = g.n; s.style.background = g.colour; return s; })),
     el("ul", { className: "groups" }, seats.map((g) => {
-      const alone = g.name === "Independent", dot = el("span", { className: "dot" });      // independents have no leader, so all are named
+      const alone = g.name === "Independent";      // independents have no leader, so all are named
       const heads = alone ? current.filter((p) => group(p) === g.name) : lead.groups.map(who).filter((p) => p && group(p) === g.name);
-      dot.style.background = g.colour;
-      return el("li", {}, dot, el("button", { className: "plain", onclick: () => { party.value = g.name; ward.value = seek.value = ""; show(); picks.scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" }); } }, g.name),
+      return el("li", {}, dot({ party: g.name }), el("button", { className: "plain", onclick: () => { only("", g.name); picks.scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" }); } }, g.name),
         el("b", {}, String(g.n)), el("span", { className: "quiet" }, heads.length ? named(heads, alone ? "" : `${title(g.name, heads.length)}: `, ...heads.flatMap((p, i) => [i ? (alone ? ", " : " and ") : "", link(p)])) : ""));
     })))));
-  const picks = el("div", { className: "picks" }, seek, ward, party);
-  main.append(el("h1", {}, "Councillors"), lead.groups.length ? intro : "", el("div", { className: "wards" }, map, el("div", {}, picks, list)));
-  ward.value = wards.find(([n]) => wardSlug(n) === query.get("ward"))?.[0] || "";
-  party.value = seats.find((g) => wardSlug(g.name) === query.get("party"))?.name || "";
-  if (!ward.value && !party.value) seek.value = (query.get("find") || "").slice(0, 60);
+  const picks = el("div", { className: "picks" }, seek);
+  main.append(el("h1", {}, "Councillors"), el("p", { className: "does others-too" }, "Councillors decide how the Council runs schools, social care, roads, parking, bins and planning. You have three or four, for your ward. Health, benefits and most taxes are for ", el("a", { href: `${root}mps-and-msps/` }, "Edinburgh’s MPs and MSPs"), "."), lead.groups.length ? intro : "", picks, key, list);
+  ward = wards.find(([n]) => wardSlug(n) === query.get("ward"))?.[0] || "";
+  party = ward ? "" : seats.find((g) => wardSlug(g.name) === query.get("party"))?.name || "";
+  if (!ward && !party) seek.value = (query.get("find") || "").slice(0, 60);
   show();
 }
 
@@ -452,6 +458,7 @@ async function councillor() {
     roles.length ? el("ul", { className: "roles" }, roles.map((r) => el("li", {}, r))) : null,
     p.now && near.length ? el("p", { className: "quiet" }, "Also representing this ward: ", near.flatMap((x, i) => [i ? ", " : "", link(x)])) : null,
     post ? el("p", {}, el("a", { className: "quiet", href: `https://democracy.edinburgh.gov.uk/mgUserInfo.aspx?UID=${post.id}`, target: "_blank", rel: "noopener" }, "Contact details on the Council’s site")) : null)));
+  if (p.also) main.append(el("p", { className: "also" }, `${p.name} is ${p.now ? "also" : "now"} `, el("a", { href: p.also[2], target: "_blank", rel: "noopener" }, `${p.also[0]} for ${p.also[1]}`), "."));
   const seats = post ? post.chairs.length + post.sits.length : 0;
   const places = post ? [...post.chairs, ...post.sits.map((c) => ["", c])].map(([role, c]) => ({ role, c, m: latest(index, c) })).sort((a, b) => !a.m - !b.m) : [];   // those with a meeting to watch come first
   const seat = ({ role, c, m }) => el("li", {}, el("a", { href: committeePage(c) },
@@ -489,6 +496,82 @@ async function councillor() {
     draw();
   }
   main.append(ending(more, index));
+}
+
+// ---- MPs and MSPs ----
+
+/** Finds an area among [name, …] rows, best first. Forgives a slip when nothing matches, as finder() does */
+const place = (rows, text) => {
+  const q = words(text), full = q.join(" "), all = rows.map((x) => [x, words(x[0])]);
+  for (const test of [(own) => own.join(" ") === full, (own) => q.every((w) => own.some((o) => o.startsWith(w))), (own) => q.every((w) => own.some((o) => w.length > 4 && w[0] === o[0] && slip(w, o)))]) {
+    const hit = q.length && all.find(([, own]) => test(own));
+    if (hit) return hit[0];
+  }
+  return null;
+};
+const PARLIAMENTS = {
+  msp: ["Scottish Parliament", "Members of the Scottish Parliament (MSPs)", " decide on health, schools, transport, housing, policing and some taxes. You have eight: one for your constituency and seven for your region.", "You have one of these seven"],
+  mp: ["UK Parliament", "Members of Parliament (MPs)", " decide on immigration, defence, foreign affairs, most benefits and most taxes. You have one, for your constituency.", "You have one of these five"],
+};
+
+/** One tab for each parliament: its map beside everyone in it. Choosing an area leaves only your own */
+async function members() {
+  const { people, maps, places } = await get("parliament.json");
+  people.forEach((p) => Object.assign(p, { slug: p.photo, folder: "members" }));
+  let now = query.get("parliament") === "uk" ? "mp" : "msp", on = "", areas = [];
+  const seek = el("input", { type: "search", ariaLabel: "Area or name", placeholder: "Area or name", autocomplete: "off", spellcheck: false, value: (query.get("find") || "").slice(0, 60), oninput: () => typed() });
+  const note = el("p", { className: "quiet", ariaLive: "polite" }), both = el("div", { className: "sides" }), left = el("div"), clear = () => { seek.value = ""; typed(); };
+  // someone with a page here opens it, and the line there leads to Parliament. Anyone else has only their Parliament profile
+  const card = (p) => { const li = el("li", {}, p.page ? el("a", { className: "ours", href: `${root}councillors/${p.page}/` }, about(p, p.area))
+      : el("div", {}, about(p, p.area, el("a", { href: p.link, target: "_blank", rel: "noopener", ariaLabel: `Parliament profile: ${p.name}` }, "Parliament profile"))));
+    if (p.post !== "region") for (const [when, lit] of [["mouseenter", true], ["mouseleave", false]]) li.addEventListener(when, () => areas.forEach((x) => x.classList.toggle("over", lit && x.dataset.area === p.area)));
+    return li; };
+  const draw = ({ size, areas: these, beyond }) => {
+    const label = ([n, , [x, y], t]) => svg("text", { x, y, "data-area": n }, t.map((part, i) => svg("tspan", { x, dy: i ? 52 : t.length > 1 ? -10 : 14 }, part)));
+    areas = [...these.map(([n, d]) => svg("path", { d, "data-area": n }, svg("title", {}, n))), ...these.map(label)];
+    // the search does the same job for keyboards and screen readers, so the map is hidden from them. What lies beyond Edinburgh fades out: no name, and nothing to press
+    const map = svg("svg", { viewBox: `0 0 ${size.join(" ")}`, class: "map", "aria-hidden": "true" }, beyond ? [svg("defs", {}, svg("radialGradient", { id: "fade", gradientUnits: "userSpaceOnUse", cx: 1250, cy: 700, r: 1120 }, svg("stop", { offset: ".55", "stop-color": "#e9edef" }), svg("stop", { offset: "1", "stop-color": "#fff" }))), svg("path", { d: beyond, class: "beyond" })] : [], areas);
+    map.addEventListener("click", (e) => { const a = e.target.closest("[data-area]")?.dataset.area; if (a) { seek.value = ""; a === on ? typed() : show(a, `${a}. `); } });
+    return map;
+  };
+  /** area: only its people and the region's. only: just these people. Neither: everyone */
+  const show = (area, said, only) => {
+    on = area;
+    const q = new URLSearchParams({ ...(now === "mp" ? { parliament: "uk" } : {}), ...(seek.value.trim() ? { find: seek.value.trim() } : {}) });
+    history.replaceState(null, "", String(q) ? `?${q}` : location.pathname);
+    areas.forEach((x) => x.classList.toggle("on", x.dataset.area === area));
+    note.replaceChildren(...[said, area || only ? everyone(clear) : ""].filter(Boolean));
+    const some = area || only, side = (post, name, line) => {
+      const here = people.filter((p) => p.post === post && (only ? only.includes(p) : !area || post === "region" || p.area === area));
+      return here.length ? el("section", {}, el("h2", {}, name), only ? "" : el("p", { className: "quiet" }, line), el("ul", { className: some ? "large" : "lines" }, here.map(card))) : "";
+    };
+    both.className = `sides${some ? " few" : now === "mp" ? " one" : ""}`;
+    both.replaceChildren(...(now === "mp" ? [side("mp", area ? "Constituency" : "Constituencies", area ? "Yours" : PARLIAMENTS.mp[3])]
+      : [side("seat", area ? "Constituency" : "Constituencies", area ? "Yours" : PARLIAMENTS.msp[3]), side("region", "Region", "You have all seven")]).filter(Boolean));
+  };
+  const typed = () => {
+    const text = seek.value.trim(), these = maps[now].areas.map(([n]) => n), hit = text.length > 1 ? place([...these.map((n, i) => [n, [i], [i]]), ...places], text) : null;
+    const named = byName(people, text), here = named.filter((p) => (p.post === "mp") === (now === "mp"));
+    const sure = named.some((p) => words(text).every((w) => words(p.name).includes(w))) && words(hit?.[0] || "").join() !== words(text).join();      // "Murray" is a person before it is Murrayfield
+    if (hit && !sure) {
+      const [first, ...near] = hit[now === "mp" ? 2 : 1].map((i) => these[i]);
+      return show(first, `${hit[0] === first ? first : `${hit[0]} is in ${first}`}. ${near.length ? `It’s close to a boundary, so part of it may be in ${near.join(" or ")}. ` : ""}`);
+    }
+    if (named.length && !here.length) return swap(now === "mp" ? "msp" : "mp");      // their name is on the other tab
+    show("", here.length ? "" : text.length > 1 ? nowhere(text) : el("span", { className: "tip" }, "Or press the map."), here.length ? here : null);
+  };
+  const tabs = Object.entries(PARLIAMENTS).map(([k, [name]]) => el("button", { type: "button", onclick: () => swap(k) }, name));
+  const swap = (k) => {
+    if (k !== now && !byName(people, seek.value.trim()).every((p) => (p.post === "mp") === (k === "mp"))) seek.value = "";      // a name belongs to one tab, an area to both
+    now = k;
+    tabs.forEach((b, i) => b.setAttribute("aria-pressed", String(Object.keys(PARLIAMENTS)[i] === k)));
+    left.replaceChildren(el("p", { className: "does" }, el("strong", {}, PARLIAMENTS[k][1]), PARLIAMENTS[k][2]), draw(maps[k]), ...(k === "msp" ? [el("div", { className: "region" }, svg("svg", { viewBox: `0 0 ${maps.region.size.join(" ")}`, "aria-hidden": "true" }, maps.region.areas.map(([n, d]) => svg("path", { d, class: n.startsWith("Edinburgh ") ? "city" : "" }))),
+      el("p", { className: "quiet" }, "The seven regional MSPs represent all of Edinburgh and beyond, across Edinburgh and Lothians East."))] : []));
+    typed();
+  };
+  main.append(el("p", { className: "upto" }, el("a", { href: `${root}councillors/` }, "‹ Councillors")), el("h1", {}, "MPs and MSPs"), el("div", { className: "tabs", role: "group", ariaLabel: "Parliament" }, tabs),
+    el("div", { className: "beside" }, left, el("div", {}, el("div", { className: "picks" }, seek), note, both)));
+  swap(now);
 }
 
 // ---- one committee ----
@@ -1141,16 +1224,15 @@ async function meeting() {
 // ---- start ----
 
 function missing() {
-  main.append(el("h1", {}, "That page isn’t here"), el("p", {}, "The link may be wrong, or the meeting may not have been added yet."), el("p", {}, el("a", { href: root }, "See the latest meetings")));
+  main.append(nothing("That page isn’t here", "The link may be wrong, or the meeting may not have been added yet.", onward()));
 }
 
 /** Says what went wrong and offers a way on */
 function failed() {
   const webcast = kind === "meeting" ? `https://edinburgh.public-i.tv/core/portal/webcast_interactive/${id}` : "https://edinburgh.public-i.tv/core/portal/webcasts";
   document.title = navigator.onLine ? "Sorry, this page didn’t load" : "You’re offline";
-  main.replaceChildren(el("div", { className: "failed" },
-    el("h1", {}, navigator.onLine ? "Sorry, this page didn’t load" : "You’re offline"),
-    el("p", {}, navigator.onLine ? "It’s probably a problem with this site, not you. Trying again often fixes it." : "Connect to the internet, then try again."),
+  main.replaceChildren(nothing(navigator.onLine ? "Sorry, this page didn’t load" : "You’re offline",
+    navigator.onLine ? "It’s probably a problem with this site, not you. Trying again often fixes it." : "Connect to the internet, then try again.",
     el("button", { className: "go", onclick: () => location.reload() }, "Try again"),
     navigator.onLine ? el("p", {}, "Still not working? ", el("a", { href: webcast }, kind === "meeting" ? "Watch this meeting on the Council’s webcast site" : "Watch meetings on the Council’s webcast site"), ".") : null));
 }
@@ -1168,7 +1250,7 @@ find.addEventListener("click", () => {
       box.value = q;
       if (q) document.title = `${q} | ${document.title}`;
       main.append(...(q ? results(index, q, await around(q)) : listing(index)).filter(Boolean));
-    } else await { meeting, debate: meeting, committee, councillor, councillors, missing }[kind]();
+    } else await { meeting, debate: meeting, committee, councillor, councillors, members, missing }[kind]();
   } catch (e) {
     console.error(e);
     failed();
