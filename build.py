@@ -307,13 +307,13 @@ PROVOST = "https://www.edinburgh.gov.uk/lord-provost"
 PAYMENTS = "https://www.edinburgh.gov.uk/downloads/download/13434/payments-to-elected-members"
 
 
-def update_posts(most=10):
-    """Reads some councillors' committees from the Council's committee service, longest-unread first, so each is read about once a week.
+def update_posts():
+    """Reads every councillor's committees from the Council's committee service, longest-unread first in case it stops partway.
     Their Council pages say the same, but refuse GitHub's computers. Also who the Lord Provost is."""
     path, roster, today = DATA / "posts.json", load(DATA / "councillors.json", {}), date.today().isoformat()
     have = load(path, {"provost": "", "posts": {}})
     posts = {k: v for k, v in have["posts"].items() if k in roster}
-    for key in sorted(roster, key=lambda k: posts.get(k, {}).get("asked", ""))[:most]:
+    for key in sorted(roster, key=lambda k: posts.get(k, {}).get("asked", "")):
         try:
             rows = {minutes.text(c, "committeetitle"): minutes.text(c, "userrole") for c in
                     minutes.ask(fetch, "GetCommitteesByUser", lUserId=int(roster[key]["id"])).iter("committee") if minutes.text(c, "committeeexpired") != "True"}
