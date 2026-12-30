@@ -6,7 +6,7 @@ on:
     inputs:
       new:
         description: Most meetings to read this time
-        default: "10"
+        default: "50"
   push:
     branches: [main]
     paths: [static/**, build.py, corrections.py, minutes.py, .github/workflows/update.yml]
@@ -37,7 +37,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-inter
       - name: Read new meetings and write the pages
         env:
-          NEW: ${{ github.event_name == 'push' && '0' || inputs.new || '10' }}
+          NEW: ${{ github.event_name == 'push' && '0' || inputs.new || '50' }}
           ADDRESS: ${{ steps.pages.outputs.base_url }}
         run: python3 build.py --new "$NEW" --address "$ADDRESS"
       - name: Keep what was read
