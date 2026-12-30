@@ -5,5 +5,10 @@
 {"id": "c5", "kind": "name", "was": "Cuthber", "now": "Neil Cuthbert"},
 {"id": "c6", "kind": "name", "was": "Lesley Marion Cameron", "now": "Lezley Marion Cameron"},
 {"id": "c7", "kind": "name", "was": "McNeese Mechan", "now": "Amy McNeese-Mechan"},
-{"id": "c8", "kind": "decision", "meeting": 1125423, "minute": 88975, "item": "6 a) Appointments", "was": null}
+{"id": "c8", "kind": "decision", "meeting": 1125423, "minute": 88975, "item": "6 a) Appointments", "was": null},
+{"id": "c9", "kind": "also", "name": "Scott Arthur", "post": "the MP", "area": "Edinburgh South West", "link": "https://members.parliament.uk/member/5212"},
+{"id": "c10", "kind": "also", "name": "Kayleigh Kinross-O'Neill", "post": "an MSP", "area": "Edinburgh and Lothians East", "link": "https://www.parliament.scot/msps/current-and-previous-msps/kayleigh-kinross-o'neill"},
+{"id": "c11", "kind": "also", "name": "Simita Kumar", "post": "the MSP", "area": "Edinburgh South Western", "link": "https://www.parliament.scot/msps/current-and-previous-msps/simita-kumar"},
+{"id": "c12", "kind": "also", "name": "Kate Campbell", "post": "the MSP", "area": "Edinburgh Eastern, Musselburgh and Tranent", "link": "https://www.parliament.scot/msps/current-and-previous-msps/kate-campbell"},
+{"id": "c13", "kind": "also", "name": "Sanne Dijkstra-Downie", "post": "the MSP", "area": "Edinburgh Northern", "link": "https://www.parliament.scot/msps/current-and-previous-msps/sanne-dijkstra-downie"}
 ]
