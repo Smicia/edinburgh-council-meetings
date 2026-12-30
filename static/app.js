@@ -247,7 +247,7 @@ function card(m, name = m.title, under = day(m.when)) {
 
 const month = (when) => day(when, { month: "long", year: "numeric" });
 /** The end of a list: more of it, where this site starts, and where to find anything before that */
-const ending = (more, { since, council }) => el("div", { className: "ending" }, more, el("p", { className: "quiet" }, `Full Council since ${month(council)}, and other meetings since ${month(since)}. For the rest, see the `,
+const ending = (more, { since, council, main }) => el("div", { className: "ending" }, more, el("p", { className: "quiet" }, `Full Council since ${month(council)}, the six main committees since ${month(main)}, and other meetings since ${month(since)}. For the rest, see the `,
   el("a", { href: "https://edinburgh.public-i.tv/core/portal/webcasts", target: "_blank", rel: "noopener" }, "official webcasts"), "."));
 /** A page with nothing to show: a search without results, a wrong address or one that didn't load. What happened, what to do, then a way on */
 const nothing = (heading, advice, ...more) => el("div", { className: "nothing" }, el("h1", {}, heading), el("p", {}, advice), ...more);
@@ -296,7 +296,7 @@ function results(index, q, areas) {
   draw();
   const called = asked.length ? [...new Set(index.meetings.map((m) => m.title))].filter((t) => t !== "Full Council" && asked.every((w) => fits(w, t))).sort((a, b) => a.localeCompare(b)) : [];
   if (asked.length && !people.length && !hits.length && !called.length && !areas.length) people = index.people.filter((p) => asked.every((w) => begins(w, p.name) || words(p.name).slice(1).some((n) => w.length > 4 && w[0] === n[0] && slip(w, n))));   // a small slip in a surname
-  if (!people.length && !hits.length && !called.length && !areas.length) return [nothing(`No results for “${q}”`, `Try another word for the same thing. Search covers the titles of agenda items and councillors’ names, not everything said in a meeting. It goes back to ${month(index.council)} for Full Council and ${month(index.since)} for other meetings.`, onward())];
+  if (!people.length && !hits.length && !called.length && !areas.length) return [nothing(`No results for “${q}”`, `Try another word for the same thing. Search covers the titles of agenda items and councillors’ names, not everything said in a meeting. It goes back to ${month(index.council)} for Full Council, ${month(index.main)} for the six main committees and ${month(index.since)} for other meetings.`, onward())];
   return [el("h1", {}, `Results for “${q}”`),
     ...areas,
     called.length ? el("ul", { className: "rows" }, called.map((t) => el("li", {}, el("a", { href: committeePage(t) }, el("strong", {}, t))))) : null,

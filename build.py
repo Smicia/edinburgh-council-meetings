@@ -20,8 +20,10 @@ DATA, STATIC, SITE = HERE / "data", HERE / "static", HERE / "site"
 CASTS = "https://edinburgh.public-i.tv/core/portal/"
 MEMBERS = "https://democracy.edinburgh.gov.uk/mgWebService.asmx/GetCouncillorsByWard"
 OPEN_END = 9_000_000_000            # the webcast's "until the end" placeholder, in ms
-SINCE = "2026-01-01"                # committees start here; the pages say so too
+SINCE = "2026-01-01"                # most committees start here; the pages say so too. Decisions do as well: before this they are only in PDF minutes
 COUNCIL_SINCE = "2022-05-20"        # Full Council starts with the term elected in May 2022. Its first meeting, on the 19th, was adjourned after nine minutes
+EXECUTIVE = [f"{c} Committee" for c in ("Policy and Sustainability", "Culture and Communities", "Education, Children and Families", "Finance and Resources",
+                                        "Housing, Homelessness and Fair Work", "Transport and Environment")]   # these go back as far as Full Council. The same six are in app.js
 MERGE_MS = 3000                     # one speech is often split by a caption; join gaps this small
 NAME = "Edinburgh Council Meetings"
 COUNCIL = {"@type": "GovernmentOrganization", "name": "City of Edinburgh Council", "url": "https://www.edinburgh.gov.uk/"}
@@ -95,6 +97,11 @@ def all_meetings():
 
 # ---- reading ----
 
+def usual(title):
+    """A few webcasts add to the committee's name: "(additional meeting)", or "Full Meeting Papers - " before it."""
+    return next((c for c in EXECUTIVE if c in title), re.sub(r"^(City of Edinburgh Council) \(.*\)$", r"\1", title))
+
+
 def library():
     """Every listed webcast, newest first."""
     page, out = fetch(CASTS + "webcasts").decode("utf-8", "replace"), {}
@@ -103,7 +110,7 @@ def library():
         when = re.search(r"(\d{1,2})(?:st|nd|rd|th) (\w+) (\d{4}) at (\d{1,2}:\d\d[ap]m)", block)
         if head and when:
             d = datetime.strptime(" ".join(when.groups()), "%d %B %Y %I:%M%p")
-            out[int(head[1])] = {"id": int(head[1]), "title": re.sub(r"^(City of Edinburgh Council) \(.*\)$", r"\1", clean(re.sub("<[^>]+>", "", head[2]))), "when": d.strftime("%Y-%m-%dT%H:%M")}
+            out[int(head[1])] = {"id": int(head[1]), "title": usual(clean(re.sub("<[^>]+>", "", head[2]))), "when": d.strftime("%Y-%m-%dT%H:%M")}
     return sorted(out.values(), key=lambda m: (m["when"], m["id"]), reverse=True)
 
 
@@ -272,7 +279,7 @@ def update(limit):
         return
     for m in listed:
         path = DATA / "meetings" / f"{m['id']}.json"
-        if done >= limit or not (COUNCIL_SINCE if m["title"] == "City of Edinburgh Council" else SINCE) <= m["when"][:10] <= today or (path.exists() and m["when"][:10] < soon):
+        if done >= limit or not (COUNCIL_SINCE if m["title"] in ("City of Edinburgh Council", *EXECUTIVE) else SINCE) <= m["when"][:10] <= today or (path.exists() and m["when"][:10] < soon):
             continue
         done += 1
         try:
@@ -317,7 +324,7 @@ def update_minutes(most=100):
             if known is None:
                 known = minutes.committees(fetch)
             mid = have.get("mid") or minutes.find(fetch, known, m["title"], m["when"][:10])
-            write(path, {"mid": mid, "asked": today.isoformat(), "items": minutes.read(fetch, mid) if mid else []})
+            write(path, {"mid": mid, "asked": today.isoformat(), "items": minutes.read(fetch, mid) if mid and m["when"] >= SINCE else []})
         except Exception as e:
             failed += 1
             print("minutes", f.stem, "failed:", e, file=sys.stderr)
@@ -1023,7 +1030,8 @@ def pages(address):
         intro = lasting if on["title"] == top["title"] else chosen_page(top).get("intro")
         front = {"id": on["id"], "leads": leads, **({"intro": intro} if intro else {})} if leads else None
     note = notice()
-    write(SITE / "index.json", {"people": people, "meetings": index, "front": front, **({"notice": note} if note else {}), "since": SINCE, "council": COUNCIL_SINCE})
+    write(SITE / "index.json", {"people": people, "meetings": index, "front": front, **({"notice": note} if note else {}), "since": SINCE, "council": COUNCIL_SINCE,
+                                "main": min((m["when"][:10] for m in meetings if m["title"] in EXECUTIVE), default=SINCE)})   # read newest first, so this is true while older ones are still being added
     for k, p in roster.items():                      # current councillors get a page even before they've spoken
         if k not in seen:
             people.append({"slug": slug(k), **p, "photo": has_face(slug(k))})
