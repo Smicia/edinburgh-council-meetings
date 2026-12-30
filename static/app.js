@@ -365,7 +365,7 @@ const around = async (q) => {
 };
 
 const person = (p) => el("li", {}, el("a", { href: `${root}councillors/${p.slug}/` }, face(p),
-  el("span", {}, el("strong", {}, p.name), el("span", { className: "quiet" }, [p.ward, p.party].filter(Boolean).join(", ")))));
+  el("span", {}, el("strong", {}, p.name), el("span", { className: "quiet" }, [p.now ? p.ward : "Former councillor", p.party].filter(Boolean).join(", ")))));
 
 /** Who holds which post. The pages still work without it. */
 const posts = () => get("posts.json").catch(() => ({ groups: [], posts: {} }));
@@ -446,15 +446,16 @@ const convenes = ([role, committee]) => `${role} of the ${committee}`;
 
 async function councillor() {
   const [index, all, lead] = await Promise.all([get("index.json"), get("councillors.json"), posts()]);
-  const p = all.find((x) => x.slug === id), n = index.people.findIndex((x) => x.slug === id), post = lead.posts[id];
+  const p = all.find((x) => x.slug === id), n = index.people.findIndex((x) => x.slug === id), post = p.now ? lead.posts[id] : null;
   const heads = lead.groups.filter((s) => { const x = all.find((y) => y.slug === s); return x && group(x) === group(p); });
   const chairs = post?.chairs || [], first = [id === lead.leader && "Leader of the Council", id === lead.depute && "Depute Leader of the Council", id === lead.provost && "Lord Provost",
     lead.groups.includes(id) && `${title(group(p), 1)} of the ${short(group(p)).replace(/s$/, "")} group`,
     ...chairs.filter(([, c]) => EXECUTIVE.includes(c)).map(convenes)].filter(Boolean);
-  const roles = first.length ? first : chairs.map(convenes);
-  const near = all.filter((x) => x.now && x.ward === p.ward && x.slug !== id).sort(bySurname);
-  main.append(el("div", { className: "who" }, p.ward ? el("img", { className: "streets", src: `${root}streets/${wardSlug(p.ward)}.svg`, alt: "", width: 608, height: 190 }) : "", face(p, "face big"), el("div", {}, el("h1", {}, p.name),
-    el("p", { className: "quiet" }, p.ward ? el("a", { href: `${root}councillors/?ward=${wardSlug(p.ward)}` }, p.ward) : "", p.ward && p.party ? ", " : "", p.party),
+  const roles = !p.now ? [] : first.length ? first : chairs.map(convenes);
+  const near = all.filter((x) => x.now && x.ward === p.ward && x.slug !== id).sort(bySurname), ward = p.ward ? el("a", { href: `${root}councillors/?ward=${wardSlug(p.ward)}` }, p.ward) : "";
+  const until = p.left ? new Date(`${p.left}T12:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : "";
+  main.append(el("div", { className: p.now ? "who" : "who past" }, p.ward ? el("img", { className: "streets", src: `${root}streets/${wardSlug(p.ward)}.svg`, alt: "", width: 608, height: 190 }) : "", p.now || p.photo ? face(p, "face big") : "", el("div", {}, el("h1", {}, p.name),
+    p.now ? el("p", { className: "quiet" }, ward, p.ward && p.party ? ", " : "", p.party) : [el("p", {}, "Former councillor", p.ward ? " for " : "", ward, until ? `, until ${until}` : ""), p.party ? el("p", { className: "quiet" }, p.party) : ""],
     roles.length ? el("ul", { className: "roles" }, roles.map((r) => el("li", {}, r))) : null,
     p.now && near.length ? el("p", { className: "quiet" }, "Also representing this ward: ", near.flatMap((x, i) => [i ? ", " : "", link(x)])) : null,
     post ? el("p", {}, el("a", { className: "quiet", href: `https://democracy.edinburgh.gov.uk/mgUserInfo.aspx?UID=${post.id}`, target: "_blank", rel: "noopener" }, "Contact details on the Council’s site")) : null)));

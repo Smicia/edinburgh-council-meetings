@@ -47,6 +47,20 @@ class Renames(unittest.TestCase):
         self.assertEqual(f.state["a"], "fits")      # a correction made under the old name still holds
 
 
+class Leavers(unittest.TestCase):
+    person = {"party": "Independent", "ward": "Leith", "photo": ""}
+
+    def test_kept_when_they_leave(self):
+        ann, bo = ({"id": i, "name": n, **self.person} for i, n in (("1", "Ann Gone"), ("2", "Bo Stays")))
+        gone = build.keep({"ann gone": ann, "bo stays": bo}, {"bo stays": bo})
+        self.assertEqual(gone["ann gone"], {**ann, "left": build.date.today().isoformat()})
+        self.assertEqual(list(build.still_here(gone)), ["bo stays"])
+        gone["ann gone"]["left"] = "2026-01-02"
+        self.assertEqual(build.keep(gone, {"bo stays": bo}), gone)                       # the day doesn't move
+        self.assertEqual(build.keep(gone, {"bo stays": bo, "ann gone": ann})["ann gone"], ann)      # and they can come back
+        self.assertEqual(list(build.keep({"ann gone": ann}, {"ann new": {**ann, "name": "Ann New"}})), ["ann new"])     # renamed, not gone
+
+
 class Speeches(unittest.TestCase):
     fix = {"id": "a", "kind": "speech", "meeting": DEC, "at": 9714, "was": "Cllr Tim Pogson"}
 
@@ -292,6 +306,19 @@ class Sites(unittest.TestCase):
         posts = json.loads((site / "posts.json").read_text())
         self.assertEqual((posts["depute"], posts["provost"]), ("mandy-watt", "hal-osler"))
         self.assertTrue(posts["posts"]["kevin-langley"]["chairs"] or posts["posts"]["kevin-langley"]["sits"])
+
+    def test_a_councillor_leaves(self):
+        before = build.load(HERE / "data/councillors.json", {})
+        after = build.keep(before, {k: p for k, p in build.still_here(before).items() if k != "kevin lang"})
+        real = build.load
+        with mock.patch.object(build, "load", lambda p, d: after if p.name == "councillors.json" else real(p, d)):
+            site = self.make([])
+        people = {p["name"]: p for p in json.loads((site / "councillors.json").read_text())}
+        self.assertEqual([people["Kevin Lang"][k] for k in ("now", "ward", "party", "photo")], [0, "Almond", "Scottish Liberal Democrats", 1])
+        self.assertEqual((people["Kate Campbell"]["now"], people["Kate Campbell"]["ward"]), (0, "Portobello / Craigmillar"))
+        self.assertIn("Former councillor for Almond, Scottish Liberal Democrats", (site / "councillors/kevin-lang/index.html").read_text())
+        self.assertNotIn("Former", (site / "councillors/hal-osler/index.html").read_text())
+        self.assertNotIn("kevin-lang", json.loads((site / "posts.json").read_text())["posts"])
 
     def test_also_an_mp_or_msp(self):
         old = next(p["name"] for p in json.loads((self.make([]) / "councillors.json").read_text()) if not p["now"])

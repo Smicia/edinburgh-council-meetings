@@ -63,7 +63,7 @@ def fixes(fresh=False):
         c = fixes.kept = corrections.Corrections(load(STATIC / "corrections.json", []), person_key, minutes.place)
         if c.rows:
             people = {person_key(n): (re.sub(r"^(?:Cllr|Councillor)\.? ", "", n), r) for f in (DATA / "meetings").glob("*.json") for n, r in load(f, {})["people"] if is_member(n) and not elsewhere(r)}
-            people |= {k: (p["name"], p["party"]) for k, p in councillors_now().items()}
+            people |= {k: (p["name"], p["party"]) for k, p in councillors_ever().items()}
             c.known, c.parties = {k: n for k, (n, _) in people.items()}, {k: r for k, (_, r) in people.items()}
         c.renamed = load(DATA / "renamed.json", {})
         c.known |= {person_key(old): new for old, new in c.renamed.items()}
@@ -81,8 +81,23 @@ def renames(before, now):
     return out
 
 
-def councillors_now():
+def keep(before, now):
+    """The Council's new list, with anyone no longer on it kept as they were and marked with the day they left. Someone it has renamed is already there under their new name."""
+    ids, today = {p["id"] for p in now.values()}, date.today().isoformat()
+    return {**now, **{k: {**p, "left": p.get("left", today)} for k, p in before.items() if k not in now and not (p["id"] and p["id"] in ids)}}
+
+
+def still_here(listed):
+    return {k: p for k, p in listed.items() if "left" not in p}
+
+
+def councillors_ever():
+    """Everyone in data/councillors.json, those who have left included."""
     return fixes().roster(load(DATA / "councillors.json", {}))
+
+
+def councillors_now():
+    return still_here(councillors_ever())
 
 
 def corrected(m):
@@ -264,9 +279,10 @@ def portraits(roster):
 def update(limit):
     try:
         roster = councillors()
-        if renamed := renames(load(DATA / "councillors.json", {}), roster):   # before the old names are overwritten
+        before = load(DATA / "councillors.json", {})
+        if renamed := renames(before, roster):       # before the old names are overwritten
             write(DATA / "renamed.json", renamed)
-        write(DATA / "councillors.json", roster)
+        write(DATA / "councillors.json", keep(before, roster))
         portraits(roster)
     except Exception as e:
         print("councillor list not updated:", e, file=sys.stderr)
@@ -339,7 +355,7 @@ PAYMENTS = "https://www.edinburgh.gov.uk/downloads/download/13434/payments-to-el
 def update_posts():
     """Reads every councillor's committees from the Council's committee service, longest-unread first in case it stops partway.
     Their Council pages say the same, but refuse GitHub's computers. Also who the Lord Provost is."""
-    path, roster, today = DATA / "posts.json", load(DATA / "councillors.json", {}), date.today().isoformat()
+    path, roster, today = DATA / "posts.json", still_here(load(DATA / "councillors.json", {})), date.today().isoformat()
     have = load(path, {"provost": "", "posts": {}})
     posts = {k: v for k, v in have["posts"].items() if k in roster}
     for key in sorted(roster, key=lambda k: posts.get(k, {}).get("asked", "")):
@@ -420,7 +436,7 @@ def check_leaders():
     if posts and ["Convener", "Policy and Sustainability Committee"] not in posts.get(leader, {}).get("chairs", []):
         wrong.append(f"{named['leader']} no longer chairs Policy and Sustainability, as the Council Leader does")
     old = (date.today() - timedelta(days=14)).isoformat()
-    if late := [k for k in load(DATA / "councillors.json", {}) if posts.get(k, {}).get("asked", "") < old]:
+    if late := [k for k in still_here(load(DATA / "councillors.json", {})) if posts.get(k, {}).get("asked", "") < old]:
         wrong.append(f"committees not read for two weeks, for {len(late)} councillors: look for “posts” in the daily job's log")
     provost, depute = officers()
     if named.get("provost") and provost != person_key(named["provost"]["now"]):
@@ -920,10 +936,11 @@ def pages(address):
     listed = lambda rows: "<ul>" + "".join(f"<li>{r}</li>" for r in rows) + "</ul>"
     date = lambda when: f"{(d := datetime.fromisoformat(when)).day} {d:%B %Y}"
 
-    roster, seen = councillors_now(), {}
+    ever, seen = councillors_ever(), {}
+    roster = still_here(ever)
     every = all_meetings()
     meetings, minuted = [m for m, _ in every], {m["id"]: d for m, d in every}
-    saved_as = {slug(k): slug(p.get("file", k)) for k, p in roster.items()}      # a corrected name keeps its portrait
+    saved_as = {slug(k): slug(p.get("file", k)) for k, p in ever.items()}      # a corrected name keeps its portrait
     portrait = lambda s: DATA / "portraits" / f"{saved_as.get(s, s)}.jpg"
     index, order, planning = [], [], load(DATA / "planning.json", {})
     paths, ready, found_in = {}, [], {}
@@ -949,9 +966,9 @@ def pages(address):
             key = person_key(name)
             if key in roster or (is_member(name) and not elsewhere(role)):
                 if key not in seen:
-                    r = roster.get(key, {})
+                    r = ever.get(key, {})
                     seen[key] = {"slug": slug(key), "name": r.get("name") or re.sub(r"^(?:Cllr|Councillor)\.? ", "", name),
-                                 "party": r.get("party") or role, "ward": r.get("ward", ""), "photo": r.get("photo", "")}
+                                 "party": r.get("party") or role, "ward": r.get("ward", ""), "photo": r.get("photo", ""), "now": int(key in roster), **({"left": r["left"]} if r.get("left") else {})}
                     order.append(key)
                 who.append(order.index(key))
             else:
@@ -1034,9 +1051,9 @@ def pages(address):
                                 "main": min((m["when"][:10] for m in meetings if m["title"] in EXECUTIVE), default=SINCE)})   # read newest first, so this is true while older ones are still being added
     for k, p in roster.items():                      # current councillors get a page even before they've spoken
         if k not in seen:
-            people.append({"slug": slug(k), **p, "photo": has_face(slug(k))})
+            people.append({"slug": slug(k), **p, "photo": has_face(slug(k)), "now": 1})
     also = fixes().also()                            # councillors, past or present, who are an MP or MSP
-    write(SITE / "councillors.json", [{**p, "now": int(person_key(p["name"]) in roster), **({"also": also[k]} if (k := person_key(p["name"])) in also else {})} for p in people])
+    write(SITE / "councillors.json", [{**p, **({"also": also[k]} if (k := person_key(p["name"])) in also else {})} for p in people])
     held, (leader, groups), (provost, depute) = load(DATA / "posts.json", {}), leaders(), officers()
     write(SITE / "posts.json", {"leader": slug(leader), "provost": slug(provost), **({"depute": slug(depute)} if depute else {}), "groups": [slug(k) for k in groups],
                                 "posts": {slug(k): {"id": p.get("id", ""), **{x: held.get("posts", {}).get(p.get("file", k), {}).get(x, []) for x in ("chairs", "sits")}} for k, p in roster.items()}})
@@ -1081,7 +1098,7 @@ def pages(address):
     for p in people:
         part = ", ".join(x for x in (p.get("ward"), p.get("party")) if x)
         post = also.get(person_key(p["name"]))
-        text = f"<h1>{esc(p['name'])}</h1><p>{esc(part)}</p>" + (f"<p>{esc(p['name'])} is {'also' if person_key(p['name']) in roster else 'now'} {link(post[2], f'{post[0]} for {post[1]}')}.</p>" if post else "") + "".join(f"<h2>{link(f'../../{path}/', title)}</h2>{listed(said)}" for (path, title), said in list(spoke.get(p["slug"], {}).items())[:20])
+        text = f"<h1>{esc(p['name'])}</h1><p>{'' if p['now'] else 'Former councillor for ' if p['ward'] else 'Former councillor, '}{esc(part)}</p>" + (f"<p>{esc(p['name'])} is {'also' if person_key(p['name']) in roster else 'now'} {link(post[2], f'{post[0]} for {post[1]}')}.</p>" if post else "") + "".join(f"<h2>{link(f'../../{path}/', title)}</h2>{listed(said)}" for (path, title), said in list(spoke.get(p["slug"], {}).items())[:20])
         sitting, face = person_key(p["name"]) in roster, SITE / "faces" / f"{p['slug']}.jpg"
         role = "Edinburgh councillor" if sitting else "former Edinburgh councillor"
         person = {"@type": "Person", "name": p["name"], "url": f"{address}councillors/{p['slug']}/", **({"image": f"{address}faces/{p['slug']}.jpg"} if face.exists() else {}),
